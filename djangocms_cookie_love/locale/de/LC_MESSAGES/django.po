@@ -365,11 +365,13 @@ msgstr "Akzeptierte Cookies"
 #: admin.py
 #, python-format
 msgid ""
-"Users have already consented to version %(version)s, which does not include your changes. Publish"
-" a new consent version so that they are documented."
+"Users have already consented to version %(version)s, which does not include your changes. They"
+" will be documented as a new version with the next consent. Publish a new version yourself if"
+" users should be asked again."
 msgstr ""
 "Nutzer haben bereits in Version %(version)s eingewilligt, die Ihre Änderungen nicht enthält. "
-"Veröffentlichen Sie eine neue Einwilligungs-Version, damit sie dokumentiert sind."
+"Sie werden mit der nächsten Einwilligung als neue Version dokumentiert. Veröffentlichen Sie "
+"selbst eine neue Version, wenn die Nutzer erneut gefragt werden sollen."
 
 #: constants.py
 msgid "Essential"

@@ -14,7 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Rejecting or revoking consent deletes the configured cookies (names may contain `*`)
 - Accepted groups and cookies are stored on each consent record, so later changes do not affect the audit trail
 - Default cookie groups for a new configuration
-- System check `djangocms_cookie_love.W001` if `COOKIE_LOVE_IP_SALT` is missing
+- `Idempotency-Key` header to repeat an API request without storing the consent twice
 - `cookie_love_add_page_fields` command for adding django CMS to an existing project
 
 ### Changed
@@ -22,9 +22,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - django CMS is no longer installed automatically; use `pip install "djangocms-cookie-love[cms]"`
 - Removed the `django-treebeard<5.1` pin
 - `CookieLove.revokeConsent()` reloads the page
+- Without `COOKIE_LOVE_IP_SALT`, IP addresses are hashed with a salt derived from `SECRET_KEY` instead of a
+  public default. Hashes stored with the old default remain as they are
+- If the configuration changed since the last consent, the next consent creates a new version (`1.0-auto1`)
+- API rejects unknown cookies in `accepted_cookies` instead of ignoring them
 
 ### Fixed
 
+- Consent could not be saved (403) on pages from a cache such as the django CMS page cache
+- Consent status and middleware no longer lose accepted groups that were deleted later
+- Overlapping requests could restore an older decision
 - Migration `0005` could not be applied with django CMS 4.1
 - `setup_example` crashed because consent version `1.0` already existed
 - Test suite failed since versions are created automatically

@@ -44,28 +44,6 @@ if cms_installed():
     ]
 
 
-def fill_snapshots(apps, schema_editor):
-    """Freeze what existing consents accepted, as far as the groups still exist."""
-    UserConsent = apps.get_model("djangocms_cookie_love", "UserConsent")
-    consents = UserConsent.objects.using(schema_editor.connection.alias)
-    last_pk = 0
-    while True:
-        batch = list(
-            consents.filter(pk__gt=last_pk)
-            .order_by("pk")
-            .prefetch_related("accepted_groups", "accepted_cookies__group")[:500]
-        )
-        if not batch:
-            break
-        for consent in batch:
-            consent.accepted_snapshot = {
-                "groups": [{"slug": g.slug, "name": g.name} for g in consent.accepted_groups.all()],
-                "cookies": [f"{c.group.slug}:{c.slug}" for c in consent.accepted_cookies.all()],
-            }
-        consents.bulk_update(batch, ["accepted_snapshot"])
-        last_pk = batch[-1].pk
-
-
 class Migration(migrations.Migration):
     dependencies = [
         ("djangocms_cookie_love", "0005_cookieconsentconfig_imprint_page_and_more"),
@@ -87,11 +65,10 @@ class Migration(migrations.Migration):
             name="accepted_snapshot",
             field=models.JSONField(
                 blank=True,
-                default=dict,
                 editable=False,
                 help_text="Accepted groups and cookies at the time of consent, unaffected by later changes",
+                null=True,
                 verbose_name="Accepted Snapshot",
             ),
         ),
-        migrations.RunPython(fill_snapshots, migrations.RunPython.noop),
     ]

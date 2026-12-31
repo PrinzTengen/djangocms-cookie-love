@@ -187,8 +187,9 @@ python manage.py migrate
 ```python
 # settings.py
 
-# Required (a system check warns if it is missing)
-COOKIE_LOVE_IP_SALT = "your-secret-salt-here"        # Long random string, keep it secret
+# Recommended: long random string, keep it secret. Without it, a salt is derived from
+# SECRET_KEY, so the hashes of the same IP address change when you rotate that key.
+COOKIE_LOVE_IP_SALT = "your-secret-salt-here"
 
 # Optional (shown with defaults)
 COOKIE_LOVE_COOKIE_NAME = "cookie_love_consent"       # Browser cookie name
@@ -274,6 +275,14 @@ document.addEventListener("cookie-love:revoke", function (e) {
 When a user rejects or revokes cookies, the cookies configured for the rejected groups are
 deleted and the page reloads. This matches the cookie name from the admin; use `*` as a
 wildcard (`_ga_*`). Browsers do not allow deleting cookies of other domains (e.g. `doubleclick.net`).
+Cookies limited to a path such as `/shop/` can only be deleted while the user is on a page below it.
+
+### HTTP API
+
+If you call the API without `cookie-love.js`, get a CSRF token from `csrf_token` in the response of
+`GET /cookie-love/api/consent/` and send it as `X-CSRFToken`. A token from the page does not work
+if the page comes from a cache. Send a random `Idempotency-Key` header (at least 16 characters) to
+repeat a request without storing the consent twice.
 
 ## Theming
 
@@ -357,7 +366,7 @@ Django's template loader will pick up your versions automatically — no setting
 
 1. **Cookie Consent Config** – Configure banner title, description, button labels, links, position. An initial consent version (`1.0`) is created automatically when you save a new config.
 2. **Cookie Groups** – Add/edit cookie categories with inline cookie management
-3. **Consent Versions** – Publish new versions to trigger re-consent. The current version follows your changes until the first user consents to it; after that, the admin reminds you to publish a new one. Create a new version with `requires_reconsent=True` whenever you make a significant policy change — all users will be shown the banner again.
+3. **Consent Versions** – Publish new versions to trigger re-consent. The current version follows your changes until the first user consents to it; after that, changes are documented as a new version (`1.0-auto1`) with the next consent, without asking users again. Create a new version with `requires_reconsent=True` whenever you make a significant policy change — all users will be shown the banner again.
 4. **User Consents** – Read-only audit log with CSV export
 
 ## Middleware
@@ -380,6 +389,11 @@ Use in templates:
 <!-- Server-side conditional rendering -->
 {% endif %}
 ```
+
+> **Warning:** Do not use these attributes for trackers on cached pages. django CMS caches pages for
+> anonymous visitors by default (`CMS_PAGE_CACHE`), so content rendered for a visitor who consented
+> would also be delivered to visitors who did not. Use [script blocking](#script-blocking) instead,
+> which works in the browser.
 
 ## Development
 
@@ -425,7 +439,7 @@ This package implements the following GDPR/TTDSG requirements:
 | Informed consent                  | Cookie name, provider, duration, purpose displayed           |
 | Revocable consent                 | `CookieLove.openSettings()` / `CookieLove.revokeConsent()`   |
 | Documented consent                | `UserConsent` model with timestamp, IP hash, version, method |
-| IP anonymization                  | SHA-256 hash with configurable salt                          |
+| IP anonymization                  | SHA-256 hash with secret salt                                |
 | Version tracking                  | `ConsentVersion` with automatic re-consent                   |
 | Essential cookies without consent | `is_required` groups are always active                       |
 | Immutable audit trail             | Admin blocks add/change/delete on `UserConsent`; accepted groups are stored on the record |

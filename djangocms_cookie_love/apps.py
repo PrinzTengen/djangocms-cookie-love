@@ -6,6 +6,3 @@ class DjangoCmsCookieLoveConfig(AppConfig):
     name = "djangocms_cookie_love"
     default_auto_field = "django.db.models.BigAutoField"
     verbose_name = _("Cookie Love – Cookie Consent")
-
-    def ready(self):
-        from . import checks  # noqa: F401

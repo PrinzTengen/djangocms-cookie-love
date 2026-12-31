@@ -3,6 +3,7 @@
 import csv
 
 from django.contrib import admin, messages
+from django.db import transaction
 from django.http import HttpResponse
 from django.utils.translation import gettext_lazy as _
 
@@ -18,7 +19,8 @@ def sync_current_version(request, config):
             request,
             _(
                 "Users have already consented to version %(version)s, which does not include your changes. "
-                "Publish a new consent version so that they are documented."
+                "They will be documented as a new version with the next consent. "
+                "Publish a new version yourself if users should be asked again."
             )
             % {"version": version.version},
         )
@@ -126,6 +128,10 @@ class CookieConsentConfigAdmin(admin.ModelAdmin):
             return False
         return super().has_add_permission(request)
 
+    def save_model(self, request, obj, form, change):
+        CookieConsentConfig.lock(pk=obj.pk)
+        super().save_model(request, obj, form, change)
+
     def save_related(self, request, form, formsets, change):
         """Add the default groups to a new config and update the version snapshot."""
         super().save_related(request, form, formsets, change)
@@ -162,17 +168,23 @@ class CookieGroupAdmin(admin.ModelAdmin):
     def cookie_count(self, obj):
         return obj.cookie_items.count()
 
+    def save_model(self, request, obj, form, change):
+        CookieConsentConfig.lock(pk=obj.config_id)
+        super().save_model(request, obj, form, change)
+
     def save_related(self, request, form, formsets, change):
         super().save_related(request, form, formsets, change)
         sync_current_version(request, form.instance.config)
 
     def delete_model(self, request, obj):
-        config = obj.config
+        config = CookieConsentConfig.lock(pk=obj.config_id)
         super().delete_model(request, obj)
         sync_current_version(request, config)
 
+    @transaction.atomic
     def delete_queryset(self, request, queryset):
-        configs = {group.config for group in queryset.select_related("config")}
+        config_ids = sorted(set(queryset.order_by().values_list("config_id", flat=True)))
+        configs = [CookieConsentConfig.lock(pk=pk) for pk in config_ids]
         super().delete_queryset(request, queryset)
         for config in configs:
             sync_current_version(request, config)
@@ -201,6 +213,7 @@ class ConsentVersionAdmin(admin.ModelAdmin):
 
     def save_model(self, request, obj, form, change):
         """Auto-generate snapshot from config on creation."""
+        CookieConsentConfig.lock(pk=obj.config_id)
         if not change:
             obj.snapshot = obj.config.create_snapshot()
         super().save_model(request, obj, form, change)

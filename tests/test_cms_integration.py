@@ -8,11 +8,16 @@ from pathlib import Path
 import pytest
 from django.apps import apps
 from django.contrib.auth.models import User
+from django.core.cache import cache
 from django.core.management import CommandError, call_command
 from django.db import connection
+from django.db.migrations.recorder import MigrationRecorder
 from django.template.loader import render_to_string
+from django.test import Client
 from django.urls import reverse
+from django.utils import translation
 
+from djangocms_cookie_love.management.commands import cookie_love_add_page_fields as command
 from djangocms_cookie_love.models import CookieConsentConfig
 
 HAS_CMS = apps.is_installed("cms")
@@ -54,6 +59,12 @@ class TestWithoutCMS:
 
 @pytest.mark.skipif(not HAS_CMS, reason="requires django CMS")
 class TestWithCMS:
+    @pytest.fixture(autouse=True)
+    def clear_page_cache(self):
+        cache.clear()
+        yield
+        cache.clear()
+
     @pytest.fixture
     def page(self, db):
         from cms.api import create_page
@@ -87,6 +98,48 @@ class TestWithCMS:
         config.save()
         html = render_to_string("djangocms_cookie_love/banner.html", {"cookie_config": config})
         assert f'href="{page.get_absolute_url()}"' in html
+
+    def test_snapshot_does_not_depend_on_language(self, config, page):
+        """Otherwise every language change would look like a changed configuration."""
+        from cms.api import create_page_content
+
+        user = User.objects.get(username="editor")
+        create_page_content("de", "Datenschutz", page, slug="datenschutz", created_by=user)
+        config.privacy_policy_page = page
+        config.save()
+        snapshot = config.create_snapshot()
+        with translation.override("de"):
+            assert CookieConsentConfig.objects.get().create_snapshot() == snapshot
+
+    def test_consent_works_on_cached_page(self, config, essential_group, settings):
+        """Only the first visitor of a page in the CMS cache gets a CSRF cookie with it."""
+        from cms.api import create_page
+
+        # Without the toolbar middleware, django CMS does not cache pages
+        settings.MIDDLEWARE = [*settings.MIDDLEWARE, "cms.middleware.toolbar.ToolbarMiddleware"]
+        user = User.objects.create_superuser("editor", "editor@example.com", "pw")
+        page = create_page("Banner", "cms_banner_page.html", "en", slug="banner", created_by=user)
+        url = page.get_absolute_url("en")
+        assert "csrftoken" in Client().get(url).cookies
+        visitor = Client(enforce_csrf_checks=True)
+        assert "csrftoken" not in visitor.get(url).cookies
+        token = visitor.get("/cookie-love/api/consent/").json()["csrf_token"]
+        response = visitor.post("/cookie-love/api/consent/revoke/", HTTP_X_CSRFTOKEN=token)
+        assert response.status_code == 200
+
+    def test_failed_command_keeps_migration_records(self, db, monkeypatch):
+        applied = MigrationRecorder(connection).applied_migrations().keys()
+
+        def fail(*args, **kwargs):
+            # Nothing is missing in the database while the CMS migrations run
+            assert MigrationRecorder(connection).migration_qs.filter(app=command.APP_LABEL).count() == 7
+            assert not any(app == command.APP_LABEL for app, _ in MigrationRecorder(connection).applied_migrations())
+            raise RuntimeError
+
+        monkeypatch.setattr(command, "call_command", fail)
+        with pytest.raises(RuntimeError):
+            call_command("cookie_love_add_page_fields")
+        assert MigrationRecorder(connection).applied_migrations().keys() == applied
 
     def test_plugin_renders_on_page(self, client, config, essential_group, page):
         from cms.api import add_plugin

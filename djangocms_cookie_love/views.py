@@ -1,9 +1,15 @@
 """API views for cookie consent."""
 
 import json
+import uuid
+from http.cookies import CookieError
 
 from django.db import transaction
 from django.http import JsonResponse
+from django.http.request import RawPostDataException
+from django.middleware.csrf import get_token
+from django.utils.crypto import salted_hmac
+from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_protect
 
 from .constants import (
@@ -13,7 +19,7 @@ from .constants import (
     COOKIE_SAMESITE,
     COOKIE_SECURE,
 )
-from .models import Cookie, CookieConsentConfig, CookieGroup, UserConsent
+from .models import CookieConsentConfig, UserConsent
 from .utils import find_rejected_cookies, get_client_ip, hash_ip
 
 # ---------------------------------------------------------------------------
@@ -76,6 +82,7 @@ def config_view(request):
 # ---------------------------------------------------------------------------
 
 
+@never_cache
 @csrf_protect
 def consent_view(request):
     """
@@ -90,22 +97,26 @@ def consent_view(request):
 
 
 def _get_consent_status(request):
-    """Return the user's current consent status."""
-    consent_id = request.COOKIES.get(COOKIE_NAME)
-    if not consent_id:
-        return JsonResponse({"has_consent": False, "requires_consent": True, "reason": "no_consent"})
+    """
+    Return the user's current consent status.
 
-    consent = UserConsent.get_by_consent_id(consent_id)
+    Includes a CSRF token and sets the matching cookie: the page with the banner may come
+    from a cache (e.g. the django CMS page cache), which does not deliver a valid one.
+    """
+    data = {"csrf_token": get_token(request)}
+    consent_id = request.COOKIES.get(COOKIE_NAME)
+    consent = UserConsent.get_by_consent_id(consent_id) if consent_id else None
     if not consent:
-        return JsonResponse({"has_consent": False, "requires_consent": True, "reason": "no_consent"})
+        return JsonResponse({**data, "has_consent": False, "requires_consent": True, "reason": "no_consent"})
 
     is_valid = consent.is_valid()
     return JsonResponse(
         {
+            **data,
             "has_consent": True,
             "consent_id": str(consent.consent_id),
             "version": consent.version.version,
-            "accepted_groups": list(consent.accepted_groups.values_list("slug", flat=True)),
+            "accepted_groups": consent.get_accepted_group_slugs(),
             "accepted_cookies": consent.get_accepted_cookie_slugs(),
             "is_current_version": is_valid,
             **({} if is_valid else {"requires_consent": True, "reason": "version_outdated"}),
@@ -117,28 +128,81 @@ def _is_string_list(value):
     return isinstance(value, list) and all(isinstance(item, str) for item in value)
 
 
-def _record_consent(request, version, groups, cookies, method):
-    """Store a consent decision together with an audit record of what was accepted."""
-    groups = list(groups)
-    cookies = list(cookies.select_related("group"))
+def _error(message, status=400):
+    return JsonResponse({"error": message}, status=status)
+
+
+def _record_decision(request, method, group_slugs=(), cookie_refs=(), visible_cookies=()):
+    """
+    Store a consent decision with an audit record of what was accepted.
+
+    Returns ``(consent, removed_cookies, error_response)``. Required groups are always
+    included. Everything is read and written under one lock and before the commit, so the
+    record is consistent and the browser learns about every decision that was stored.
+    """
+    # Clients may send a random key to repeat a request without storing it twice
+    key = request.headers.get("Idempotency-Key", "")
+    if key and len(key) < 16:
+        return None, [], _error("Idempotency-Key must have at least 16 random characters")
+    consent_id = uuid.uuid4()
+    if key:
+        digest = salted_hmac("djangocms_cookie_love.consent_id", key, algorithm="sha256").digest()
+        consent_id = uuid.UUID(bytes=digest[:16], version=4)
+
     with transaction.atomic():
-        version.sync_snapshot()
+        config = CookieConsentConfig.lock(is_active=True)
+        if not config:
+            return None, [], _error("No active configuration", 404)
+        version = config.get_current_version()
+        if not version:
+            return None, [], _error("No published version", 404)
+
+        all_groups = list(config.cookie_groups.prefetch_related("cookie_items"))
+        all_cookies = {f"{group.slug}:{c.slug}": c for group in all_groups for c in group.cookie_items.all()}
+
+        unknown_groups = set(group_slugs) - {group.slug for group in all_groups}
+        if unknown_groups:
+            return None, [], _error(f"Unknown cookie groups: {', '.join(sorted(unknown_groups))}")
+        unknown_cookies = set(cookie_refs) - set(all_cookies)
+        if unknown_cookies:
+            return None, [], _error(f"Unknown cookies: {', '.join(sorted(unknown_cookies))}")
+
+        groups = [group for group in all_groups if group.is_required or group.slug in group_slugs]
+        cookies = [c for ref, c in all_cookies.items() if c.group in groups or ref in cookie_refs]
+        snapshot = UserConsent.build_snapshot(groups, cookies)
+        removed_cookies = find_rejected_cookies(
+            [*request.COOKIES, *visible_cookies],
+            all_cookies.values(),
+            cookies,
+        )
+
+        consent = UserConsent.get_by_consent_id(consent_id) if key else None
+        if consent:
+            if (consent.consent_method, consent.get_accepted_snapshot()) != (method, snapshot):
+                return None, [], _error("Idempotency-Key was already used for another decision", 409)
+            return consent, removed_cookies, None
+
         consent = UserConsent.objects.create(
-            version=version,
+            consent_id=consent_id,
+            version=version.for_current_config(),
             ip_hash=hash_ip(get_client_ip(request)),
             user_agent=request.META.get("HTTP_USER_AGENT", ""),
             consent_method=method,
-            accepted_snapshot=UserConsent.build_snapshot(groups, cookies),
+            accepted_snapshot=snapshot,
         )
         consent.accepted_groups.set(groups)
         consent.accepted_cookies.set(cookies)
-    return consent
+    return consent, removed_cookies, None
 
 
-def _finish_response(response, consent, removed_cookies):
+def _finish_response(request, response, consent, removed_cookies):
     """Set the consent cookie and delete cookies the user did not accept."""
     for name in removed_cookies:
-        response.delete_cookie(name)
+        if name in request.COOKIES:  # the others are deleted by the script
+            try:
+                response.delete_cookie(name)
+            except CookieError:
+                pass  # browsers accept names that Python does not
     response.set_cookie(
         COOKIE_NAME,
         str(consent.consent_id),
@@ -154,90 +218,42 @@ def _save_consent(request):
     """Create a new UserConsent from the submitted data."""
     try:
         data = json.loads(request.body)
-    except (json.JSONDecodeError, ValueError):
-        return JsonResponse({"error": "Invalid JSON"}, status=400)
+    except ValueError:
+        return _error("Invalid JSON")
     if not isinstance(data, dict):
-        return JsonResponse({"error": "Request body must be a JSON object"}, status=400)
+        return _error("Request body must be a JSON object")
 
-    accepted_slugs = data.get("accepted_groups", [])
-    accepted_cookie_refs = data.get("accepted_cookies", [])
-    consent_method = data.get("consent_method", "")
+    group_slugs = data.get("accepted_groups", [])
+    cookie_refs = data.get("accepted_cookies", [])
+    visible_cookies = data.get("visible_cookies", [])
+    method = data.get("consent_method", "")
 
-    # Validate consent_method
     valid_methods = [choice[0] for choice in UserConsent.CONSENT_METHOD_CHOICES]
-    if consent_method not in valid_methods:
-        return JsonResponse(
-            {"error": f"Invalid consent_method. Must be one of: {', '.join(valid_methods)}"},
-            status=400,
-        )
+    if method not in valid_methods:
+        return _error(f"Invalid consent_method. Must be one of: {', '.join(valid_methods)}")
+    if not _is_string_list(group_slugs):
+        return _error("accepted_groups must be a list of slugs")
+    if not _is_string_list(cookie_refs):
+        return _error("accepted_cookies must be a list of 'group_slug:cookie_slug' strings")
+    if not _is_string_list(visible_cookies):
+        return _error("visible_cookies must be a list of cookie names")
 
-    # Validate accepted_groups
-    if not _is_string_list(accepted_slugs):
-        return JsonResponse({"error": "accepted_groups must be a list of slugs"}, status=400)
-
-    # Validate accepted_cookies
-    if not _is_string_list(accepted_cookie_refs):
-        return JsonResponse(
-            {"error": "accepted_cookies must be a list of 'group_slug:cookie_slug' strings"},
-            status=400,
-        )
-
-    config = CookieConsentConfig.get_active()
-    if not config:
-        return JsonResponse({"error": "No active configuration"}, status=404)
-
-    current_version = config.get_current_version()
-    if not current_version:
-        return JsonResponse({"error": "No published version"}, status=404)
-
-    # Validate slugs against existing groups
-    valid_groups = CookieGroup.objects.filter(config=config, slug__in=accepted_slugs)
-    valid_slugs = set(valid_groups.values_list("slug", flat=True))
-    invalid_slugs = set(accepted_slugs) - valid_slugs
-    if invalid_slugs:
-        return JsonResponse({"error": f"Unknown cookie groups: {', '.join(invalid_slugs)}"}, status=400)
-
-    # Always include required groups
-    required_groups = CookieGroup.objects.filter(config=config, is_required=True)
-    all_groups = (valid_groups | required_groups).distinct()
-
-    # Resolve individual cookie references (format: "group_slug:cookie_slug")
-    individual_cookies = Cookie.objects.none()
-    if accepted_cookie_refs:
-        from django.db.models import Q
-
-        cookie_q = Q()
-        for ref in accepted_cookie_refs:
-            if ":" in ref:
-                group_slug, cookie_slug = ref.split(":", 1)
-                cookie_q |= Q(group__slug=group_slug, slug=cookie_slug)
-        if cookie_q:
-            individual_cookies = Cookie.objects.filter(cookie_q, group__config=config)
-
-    # Collect all accepted cookies:
-    # 1. All cookies from fully accepted groups
-    # 2. Individually selected cookies
-    # 3. All required cookies (from required groups)
-    group_cookies = Cookie.objects.filter(group__in=all_groups)
-    required_cookies = Cookie.objects.filter(group__in=required_groups)
-    all_cookies = (group_cookies | individual_cookies | required_cookies).distinct()
-
-    consent = _record_consent(request, current_version, all_groups, all_cookies, consent_method)
-    removed_cookies = find_rejected_cookies(request, config, all_cookies)
+    consent, removed_cookies, error = _record_decision(request, method, group_slugs, cookie_refs, visible_cookies)
+    if error:
+        return error
 
     response = JsonResponse(
         {
             "consent_id": str(consent.consent_id),
-            "version": current_version.version,
-            "accepted_groups": list(all_groups.values_list("slug", flat=True)),
+            "version": consent.version.version,
+            "accepted_groups": consent.get_accepted_group_slugs(),
             "accepted_cookies": consent.get_accepted_cookie_slugs(),
             "removed_cookies": removed_cookies,
             "consent_given_at": consent.consent_given_at.isoformat(),
         },
         status=201,
     )
-
-    return _finish_response(response, consent, removed_cookies)
+    return _finish_response(request, response, consent, removed_cookies)
 
 
 # ---------------------------------------------------------------------------
@@ -251,29 +267,25 @@ def revoke_view(request):
     if request.method != "POST":
         return JsonResponse({"error": "Method not allowed"}, status=405)
 
-    config = CookieConsentConfig.get_active()
-    if not config:
-        return JsonResponse({"error": "No active configuration"}, status=404)
+    # The body is optional and must never prevent a revocation
+    try:
+        visible_cookies = json.loads(request.body)["visible_cookies"]
+    except (ValueError, KeyError, TypeError, RawPostDataException):
+        visible_cookies = []
+    if not _is_string_list(visible_cookies):
+        visible_cookies = []
 
-    current_version = config.get_current_version()
-    if not current_version:
-        return JsonResponse({"error": "No published version"}, status=404)
-
-    # Create new consent with only essential groups and their cookies
-    essential_groups = CookieGroup.objects.filter(config=config, is_required=True)
-    essential_cookies = Cookie.objects.filter(group__in=essential_groups)
-
-    consent = _record_consent(request, current_version, essential_groups, essential_cookies, "revoke")
-    removed_cookies = find_rejected_cookies(request, config, essential_cookies)
+    consent, removed_cookies, error = _record_decision(request, "revoke", visible_cookies=visible_cookies)
+    if error:
+        return error
 
     response = JsonResponse(
         {
             "consent_id": str(consent.consent_id),
-            "accepted_groups": list(essential_groups.values_list("slug", flat=True)),
+            "accepted_groups": consent.get_accepted_group_slugs(),
             "accepted_cookies": consent.get_accepted_cookie_slugs(),
             "removed_cookies": removed_cookies,
             "revoked_at": consent.consent_given_at.isoformat(),
         }
     )
-
-    return _finish_response(response, consent, removed_cookies)
+    return _finish_response(request, response, consent, removed_cookies)

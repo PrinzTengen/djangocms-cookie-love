@@ -64,7 +64,7 @@ LANGUAGE_CODE = "en"
 LANGUAGES = [("en", "English"), ("de", "German")]
 USE_TZ = True
 CMS_CONFIRM_VERSION4 = True
-CMS_TEMPLATES = [("cms_page.html", "Page")]
+CMS_TEMPLATES = [("cms_page.html", "Page"), ("cms_banner_page.html", "Page with banner")]
 
 # Cookie Love settings
 COOKIE_LOVE_IP_SALT = "test-salt"

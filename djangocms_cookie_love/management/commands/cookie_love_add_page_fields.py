@@ -1,8 +1,10 @@
 """Management command for projects that add django CMS after installing this package."""
 
+from contextlib import contextmanager
+
 from django.core.management import call_command
 from django.core.management.base import BaseCommand, CommandError
-from django.db import DEFAULT_DB_ALIAS, connections, transaction
+from django.db import DEFAULT_DB_ALIAS, connections
 from django.db.migrations.recorder import MigrationRecorder
 
 from djangocms_cookie_love.compat import cms_installed
@@ -10,6 +12,21 @@ from djangocms_cookie_love.models import CookieConsentConfig
 
 APP_LABEL = "djangocms_cookie_love"
 PAGE_FIELDS_MIGRATION = "0005_cookieconsentconfig_imprint_page_and_more"
+
+
+@contextmanager
+def hidden_migration_records():
+    """Let Django ignore that our migrations are applied. The database is not changed."""
+    original = MigrationRecorder.applied_migrations
+
+    def applied_migrations(self):
+        return {key: value for key, value in original(self).items() if key[0] != APP_LABEL}
+
+    MigrationRecorder.applied_migrations = applied_migrations
+    try:
+        yield
+    finally:
+        MigrationRecorder.applied_migrations = original
 
 
 class Command(BaseCommand):
@@ -39,16 +56,10 @@ class Command(BaseCommand):
         Migrate django CMS although our migration 0005 was applied before it.
 
         Django refuses to migrate while a migration is recorded as applied before its
-        dependency, so our records are set aside until the CMS migrations have run.
+        dependency, so our records are hidden while the CMS migrations run.
         """
-        records = MigrationRecorder(connection).migration_qs.filter(app=APP_LABEL)
-        saved = list(records.order_by("pk"))
-        with transaction.atomic(using=connection.alias):
-            records.all().delete()
-        try:
+        with hidden_migration_records():
             call_command("migrate", "cms", database=connection.alias, verbosity=verbosity, interactive=False)
-        finally:
-            records.model.objects.using(connection.alias).bulk_create(saved)
 
     def add_missing_columns(self, connection):
         with connection.cursor() as cursor:

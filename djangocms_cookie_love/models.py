@@ -2,8 +2,10 @@
 
 import uuid
 
+from django.conf import settings
 from django.core.exceptions import ValidationError
-from django.db import models
+from django.db import models, transaction
+from django.utils import translation
 from django.utils.text import slugify
 from django.utils.translation import gettext_lazy as _
 
@@ -145,6 +147,7 @@ class CookieConsentConfig(models.Model):
         page = getattr(self, "imprint_page", None)  # absent without django CMS
         return (page and page.get_absolute_url()) or self.imprint_url or ""
 
+    @transaction.atomic
     def create_default_groups(self):
         """Create the default cookie groups, unless this config already has groups."""
         if self.cookie_groups.exists():
@@ -181,12 +184,27 @@ class CookieConsentConfig(models.Model):
         """Return the currently active configuration, or None."""
         return cls.objects.filter(is_active=True).first()
 
+    @classmethod
+    def lock(cls, **filters):
+        """
+        Lock and return the matching config, or None. Must run in a transaction.
+
+        Recording a consent and editing the config or its groups both take this lock,
+        so a consent never mixes the state before and after an edit.
+        """
+        return cls.objects.select_for_update().filter(**filters).first()
+
     def get_current_version(self):
         """Return the latest published ConsentVersion for this config."""
         return self.versions.order_by("-published_at").first()
 
     def create_snapshot(self):
         """Create a JSON snapshot of the current config and its cookie groups."""
+        # Links to CMS pages depend on the active language, the snapshot must not
+        with translation.override(settings.LANGUAGE_CODE):
+            return self._build_snapshot()
+
+    def _build_snapshot(self):
         return {
             "title": str(self.title),
             "description": str(self.description),
@@ -410,6 +428,24 @@ class ConsentVersion(models.Model):
         self.save(update_fields=["snapshot"])
         return True
 
+    def for_current_config(self):
+        """
+        Return a version whose snapshot matches the current config.
+
+        If this version is outdated but already used, a new one is created. It does not
+        ask users again: that is up to the admin.
+        """
+        if self.sync_snapshot():
+            return self
+        used = set(self.config.versions.values_list("version", flat=True))
+        base = self.version.split("-auto")[0][:10]
+        number = next(n for n in range(1, len(used) + 2) if f"{base}-auto{n}" not in used)
+        return ConsentVersion.objects.create(
+            config=self.config,
+            version=f"{base}-auto{number}",
+            change_description="Created automatically because the configuration was changed",
+        )
+
     @classmethod
     def get_current(cls, config=None):
         """Return the latest published version, optionally for a specific config."""
@@ -459,7 +495,7 @@ class UserConsent(models.Model):
         verbose_name=_("Accepted Cookies"),
     )
     accepted_snapshot = models.JSONField(
-        default=dict,
+        null=True,  # empty for records written by an older release during a deployment
         blank=True,
         editable=False,
         verbose_name=_("Accepted Snapshot"),
@@ -502,21 +538,27 @@ class UserConsent(models.Model):
 
     def get_accepted_snapshot(self):
         """Return the stored audit record, or build it for records created without one."""
-        return self.accepted_snapshot or self.build_snapshot(self.accepted_groups.all(), self.accepted_cookies.all())
+        return self.accepted_snapshot or self.build_snapshot(
+            self.accepted_groups.all(), self.accepted_cookies.select_related("group")
+        )
+
+    def get_accepted_group_slugs(self):
+        """Return the slugs of all accepted groups."""
+        return [group["slug"] for group in self.get_accepted_snapshot()["groups"]]
 
     def get_accepted_cookie_slugs(self):
         """Return a list of all accepted cookie slugs in 'group_slug:cookie_slug' format."""
-        return [f"{c.group.slug}:{c.slug}" for c in self.accepted_cookies.select_related("group").all()]
+        return self.get_accepted_snapshot()["cookies"]
 
     def is_cookie_accepted(self, cookie_slug):
         """
         Check if a specific cookie is accepted.
         cookie_slug can be 'group_slug:cookie_slug' or just 'cookie_slug'.
         """
+        accepted = self.get_accepted_cookie_slugs()
         if ":" in cookie_slug:
-            group_slug, slug = cookie_slug.split(":", 1)
-            return self.accepted_cookies.filter(group__slug=group_slug, slug=slug).exists()
-        return self.accepted_cookies.filter(slug=cookie_slug).exists()
+            return cookie_slug in accepted
+        return cookie_slug in [ref.split(":", 1)[1] for ref in accepted]
 
     def is_valid(self):
         """

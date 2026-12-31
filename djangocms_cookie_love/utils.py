@@ -4,15 +4,19 @@ import hashlib
 from fnmatch import fnmatchcase
 
 from django.conf import settings
+from django.utils.crypto import salted_hmac
 
 from .constants import COOKIE_NAME
 
-DEFAULT_IP_SALT = "cookie-love-default-salt"
+PUBLIC_IP_SALT = "cookie-love-default-salt"  # default up to 0.1.1, not a secret
 
 
 def get_ip_salt() -> str:
-    """Return the configured salt for IP hashing."""
-    return getattr(settings, "COOKIE_LOVE_IP_SALT", DEFAULT_IP_SALT)
+    """Return the configured salt for IP hashing, or a secret one derived from SECRET_KEY."""
+    salt = getattr(settings, "COOKIE_LOVE_IP_SALT", None)
+    if salt and salt != PUBLIC_IP_SALT:
+        return salt
+    return salted_hmac("djangocms_cookie_love.ip_salt", "", algorithm="sha256").hexdigest()
 
 
 def hash_ip(ip_address: str) -> str:
@@ -34,23 +38,21 @@ def get_client_ip(request) -> str:
     return request.META.get("REMOTE_ADDR", "")
 
 
-def find_rejected_cookies(request, config, accepted_cookies) -> list[str]:
+def find_rejected_cookies(names, configured_cookies, accepted_cookies) -> list[str]:
     """
-    Return the names of cookies in this request that the user did not accept.
+    Return those of the given browser cookie names that the user did not accept.
 
     Configured names may contain wildcards (``_ga_*``). Unknown cookies, required
     cookies and the ones Django needs are never returned.
     """
-    from .models import Cookie
-
     accepted_ids = {cookie.pk for cookie in accepted_cookies}
     keep = {COOKIE_NAME, settings.SESSION_COOKIE_NAME, settings.CSRF_COOKIE_NAME}
     reject = set()
-    for cookie in Cookie.objects.filter(group__config=config).select_related("group"):
+    for cookie in configured_cookies:
         accepted = cookie.pk in accepted_ids or cookie.is_required or cookie.group.is_required
         (keep if accepted else reject).add(cookie.name)
 
     def matches(name, patterns):
         return any(fnmatchcase(name, pattern) for pattern in patterns)
 
-    return sorted(name for name in request.COOKIES if matches(name, reject) and not matches(name, keep))
+    return sorted(name for name in set(names) if matches(name, reject) and not matches(name, keep))
