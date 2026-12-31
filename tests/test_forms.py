@@ -1,6 +1,7 @@
 """Tests for forms."""
 
 import pytest
+from django.apps import apps
 
 from djangocms_cookie_love.forms import (
     CookieConsentConfigForm,
@@ -20,9 +21,7 @@ class TestCookieConsentConfigForm:
         expected = {
             "title",
             "description",
-            "privacy_policy_page",
             "privacy_policy_url",
-            "imprint_page",
             "imprint_url",
             "position",
             "accept_all_label",
@@ -31,6 +30,8 @@ class TestCookieConsentConfigForm:
             "save_label",
             "is_active",
         }
+        if apps.is_installed("cms"):
+            expected |= {"privacy_policy_page", "imprint_page"}
         assert set(form.fields.keys()) == expected
 
     def test_form_widgets_have_bootstrap_classes(self):

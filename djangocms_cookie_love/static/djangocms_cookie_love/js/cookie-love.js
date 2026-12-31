@@ -13,10 +13,14 @@
  *   CookieLove.hasConsent(slug)  – Check if a group is consented
  *   CookieLove.hasCookieConsent(groupSlug, cookieSlug) – Check cookie-level consent
  *   CookieLove.onConsent(cb)     – Register callback for consent changes
- *   CookieLove.revokeConsent()   – Revoke all optional consent
+ *   CookieLove.revokeConsent()   – Revoke all optional consent and reload the page
  */
 (function () {
   "use strict";
+
+  // The banner and {% cookie_love_js %} may both load this file: run it only once,
+  // otherwise every click would be handled (and saved) twice.
+  if (window.CookieLove) return;
 
   // ---------------------------------------------------------------------------
   // State
@@ -34,6 +38,9 @@
     listeners: [],
     focusTrap: null,
     previousFocus: null,
+    currentJob: null,
+    nextJob: null,
+    failedJob: null,
   };
 
   // ---------------------------------------------------------------------------
@@ -45,6 +52,47 @@
       new RegExp("(^| )" + name + "=([^;]+)")
     );
     return match ? decodeURIComponent(match[2]) : null;
+  }
+
+  /** Names of all cookies that scripts can see on this page. */
+  function getCookieNames() {
+    return document.cookie
+      .split(";")
+      .map(function (cookie) {
+        return cookie.split("=")[0].trim();
+      })
+      .filter(Boolean);
+  }
+
+  /**
+   * Delete cookies on the current host and all parent domains, for the current path
+   * and all parent paths: a cookie is only deleted if domain and path match the ones
+   * it was set with. Cookies of other sites cannot be deleted.
+   */
+  function deleteCookies(names) {
+    const hostParts = window.location.hostname.split(".");
+    const domains = [""];
+    hostParts.forEach(function (_, i) {
+      domains.push("; domain=" + hostParts.slice(i).join("."));
+    });
+
+    const paths = ["/"];
+    let path = "";
+    window.location.pathname.split("/").filter(Boolean).forEach(function (part) {
+      path += "/" + part;
+      paths.push(path, path + "/");
+    });
+
+    (names || []).forEach(function (name) {
+      // Browsers ignore changes to cookies with these prefixes without "secure"
+      const secure = /^__(secure|host)-/i.test(name) ? "; secure" : "";
+      paths.forEach(function (path) {
+        domains.forEach(function (domain) {
+          document.cookie =
+            name + "=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=" + path + domain + secure;
+        });
+      });
+    });
   }
 
   // ---------------------------------------------------------------------------
@@ -166,42 +214,125 @@
   // API calls
   // ---------------------------------------------------------------------------
 
-  function postConsent(data, callback) {
-    var xhr = new XMLHttpRequest();
-    xhr.open("POST", state.consentUrl, true);
-    xhr.setRequestHeader("Content-Type", "application/json");
-    xhr.setRequestHeader("X-CSRFToken", state.csrfToken);
+  function send(method, url, body, headers, callback) {
+    const xhr = new XMLHttpRequest();
+    xhr.open(method, url, true);
+    xhr.timeout = 30000;
+    Object.keys(headers).forEach(function (name) {
+      xhr.setRequestHeader(name, headers[name]);
+    });
     xhr.onload = function () {
-      if (xhr.status >= 200 && xhr.status < 300) {
-        var result = JSON.parse(xhr.responseText);
+      let result = null;
+      try {
+        result = JSON.parse(xhr.responseText);
+      } catch (e) {
+        // Not JSON, e.g. an HTML error page
+      }
+      if (xhr.status >= 200 && xhr.status < 300 && result) {
         callback(null, result);
       } else {
-        callback(new Error("Consent save failed: " + xhr.status));
+        callback(new Error("Request failed: " + xhr.status), null, xhr.status);
       }
     };
-    xhr.onerror = function () {
+    xhr.onerror = xhr.ontimeout = function () {
       callback(new Error("Network error"));
     };
-    xhr.send(JSON.stringify(data));
+    xhr.send(body);
+  }
+
+  /**
+   * Get the consent status and a valid CSRF token. The token in the page is not
+   * reliable: the page may come from a cache.
+   */
+  function fetchStatus(callback) {
+    send("GET", state.consentUrl, null, {}, function (err, status) {
+      if (status && status.csrf_token) state.csrfToken = status.csrf_token;
+      callback(err, status);
+    });
+  }
+
+  function post(job, callback, isRetry) {
+    const headers = {
+      "Content-Type": "application/json",
+      "X-CSRFToken": state.csrfToken,
+      "Idempotency-Key": job.key,
+    };
+    const body = Object.assign({ visible_cookies: getCookieNames() }, job.data);
+    send("POST", job.url, JSON.stringify(body), headers, function (err, result, status) {
+      if (status === 403 && !isRetry) {
+        // CSRF token missing or outdated: get a new one and try again once
+        fetchStatus(function (statusError) {
+          if (statusError) callback(err);
+          else post(job, callback, true);
+        });
+        return;
+      }
+      callback(err, result);
+    });
+  }
+
+  /** Run a task while no other tab of this site is saving a decision. */
+  function withLock(task) {
+    if (!navigator.locks) {
+      task(function () {});
+      return;
+    }
+    let started = false;
+    navigator.locks
+      .request("cookie-love", function () {
+        started = true;
+        return new Promise(task);
+      })
+      .catch(function () {
+        if (!started) task(function () {});
+      });
+  }
+
+  function randomKey() {
+    return Array.from(crypto.getRandomValues(new Uint8Array(16)), function (byte) {
+      return byte.toString(16).padStart(2, "0");
+    }).join("");
+  }
+
+  /**
+   * Save a decision. Only one request runs at a time, so that an older response
+   * cannot replace a newer consent cookie. A decision made in the meantime is sent
+   * afterwards; repeated clicks are ignored.
+   */
+  function submit(url, data, callback) {
+    const id = url + JSON.stringify(data);
+    const latest = state.nextJob || state.currentJob;
+    if (latest && latest.id === id) return;
+
+    // After a failure, the same decision keeps its key and is not stored twice
+    const failed = state.failedJob;
+    const key = failed && failed.id === id ? failed.key : randomKey();
+    const job = { id: id, key: key, url: url, data: data, callback: callback };
+    if (state.currentJob) state.nextJob = job;
+    else run(job);
+  }
+
+  function run(job) {
+    state.currentJob = job;
+    withLock(function (release) {
+      post(job, function (err, result) {
+        release();
+        state.currentJob = null;
+        state.failedJob = err ? job : null;
+        const next = state.nextJob;
+        state.nextJob = null;
+        if (next) run(next);
+        else job.callback(err, result);
+      });
+    });
+  }
+
+  function postConsent(data, callback) {
+    submit(state.consentUrl, data, callback);
   }
 
   function postRevoke(callback) {
-    var xhr = new XMLHttpRequest();
-    xhr.open("POST", state.revokeUrl, true);
-    xhr.setRequestHeader("Content-Type", "application/json");
-    xhr.setRequestHeader("X-CSRFToken", state.csrfToken);
-    xhr.onload = function () {
-      if (xhr.status >= 200 && xhr.status < 300) {
-        var result = JSON.parse(xhr.responseText);
-        callback(null, result);
-      } else {
-        callback(new Error("Revoke failed: " + xhr.status));
-      }
-    };
-    xhr.onerror = function () {
-      callback(new Error("Network error"));
-    };
-    xhr.send("{}");
+    submit(state.revokeUrl, {}, callback);
   }
 
   // ---------------------------------------------------------------------------
@@ -220,7 +351,8 @@
     hide(state.banner);
     hide(state.modal);
     if (state.modal) disableFocusTrap(state.modal);
-    // Reload the page so blocked resources are loaded with the new consent state
+    deleteCookies(result.removed_cookies);
+    // Reload so that blocked resources load and rejected scripts stop running
     window.location.reload();
   }
 
@@ -419,6 +551,8 @@
       if (cb.checked) checked++;
     });
 
+    const activeLabel = hint.getAttribute("data-active-label") || "active";
+
     // Remove old modifier classes
     hint.classList.remove(
       "cl-group__hint--all",
@@ -430,10 +564,10 @@
       hint.textContent = "";
       hint.classList.add("cl-group__hint--none");
     } else if (checked === total) {
-      hint.textContent = total + " / " + total + " active";
+      hint.textContent = total + " / " + total + " " + activeLabel;
       hint.classList.add("cl-group__hint--all");
     } else {
-      hint.textContent = checked + " / " + total + " active";
+      hint.textContent = checked + " / " + total + " " + activeLabel;
       hint.classList.add("cl-group__hint--partial");
     }
   }
@@ -477,30 +611,17 @@
     // be read by JavaScript.  The browser will send it automatically
     // with the XHR request, and the server will look it up.
 
-    // Check consent status via API
-    var xhr = new XMLHttpRequest();
-    xhr.open("GET", state.consentUrl, true);
-    xhr.onload = function () {
-      if (xhr.status === 200) {
-        var data = JSON.parse(xhr.responseText);
-        if (data.has_consent && data.is_current_version) {
-          // Valid consent exists
-          state.acceptedGroups = data.accepted_groups || [];
-          state.acceptedCookies = data.accepted_cookies || [];
-          activateScripts(state.acceptedGroups, state.acceptedCookies);
-          notifyListeners(state.acceptedGroups, state.acceptedCookies);
-        } else {
-          // No consent or outdated version
-          show(state.banner);
-        }
+    fetchStatus(function (err, data) {
+      if (!err && data.has_consent && data.is_current_version) {
+        state.acceptedGroups = data.accepted_groups || [];
+        state.acceptedCookies = data.accepted_cookies || [];
+        activateScripts(state.acceptedGroups, state.acceptedCookies);
+        notifyListeners(state.acceptedGroups, state.acceptedCookies);
       } else {
+        // No consent, outdated version or error
         show(state.banner);
       }
-    };
-    xhr.onerror = function () {
-      show(state.banner);
-    };
-    xhr.send();
+    });
   }
 
   // ---------------------------------------------------------------------------
@@ -682,17 +803,15 @@
           console.error("[CookieLove]", err.message);
           return;
         }
-        state.acceptedGroups = result.accepted_groups || [];
-        state.acceptedCookies = result.accepted_cookies || [];
-        notifyListeners(state.acceptedGroups, state.acceptedCookies);
         document.dispatchEvent(
           new CustomEvent("cookie-love:revoke", {
             detail: {
-              acceptedGroups: state.acceptedGroups,
-              acceptedCookies: state.acceptedCookies,
+              acceptedGroups: result.accepted_groups || [],
+              acceptedCookies: result.accepted_cookies || [],
             },
           })
         );
+        handleConsentResult(null, result);
       });
     },
   };

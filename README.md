@@ -1,13 +1,11 @@
 # djangocms-cookie-love
 
-A GDPR-compliant cookie consent management plugin for Django CMS with granular control, versioning, and a modern Bootstrap 5 design.
+A GDPR-compliant cookie consent banner for Django – with or without django CMS – with granular control, versioning, and a modern Bootstrap 5 design.
 
-![Version](https://img.shields.io/badge/version-0.1.0-blue)
+![Version](https://img.shields.io/badge/version-0.1.1-blue)
 ![Python](https://img.shields.io/badge/python-≥3.10-blue)
-![Django](https://img.shields.io/badge/django-≥4.2-green)
-![Django CMS](https://img.shields.io/badge/django--cms-≥4.0-green)
-![Tests](https://img.shields.io/badge/tests-116%20passing-brightgreen)
-![Coverage](https://img.shields.io/badge/coverage-93%25-brightgreen)
+![Django](https://img.shields.io/badge/django-4.2%20–%206.1-green)
+![Django CMS](https://img.shields.io/badge/django--cms-4.1%20–%205.1%20(optional)-green)
 ![License](https://img.shields.io/badge/license-MIT-lightgrey)
 
 ## Features
@@ -69,13 +67,24 @@ A GDPR-compliant cookie consent management plugin for Django CMS with granular c
 ## Requirements
 
 - Python ≥ 3.10
-- Django ≥ 4.2
-- django-cms ≥ 4.0
+- Django 4.2 – 6.1
+- Optional: django CMS 4.1 – 5.1
+
+| Django   | without CMS | CMS 4.1 | CMS 5.0 | CMS 5.1 |
+| -------- | :---------: | :-----: | :-----: | :-----: |
+| 4.2, 5.0 |      ✓      |    ✓    |    ✓    |    –    |
+| 5.1      |      ✓      |    –    |    ✓    |    –    |
+| 5.2      |      ✓      |    –    |    ✓    |    ✓    |
+| 6.0, 6.1 |      ✓      |    –    |    –    |    ✓    |
+
+✓ = tested in CI. django CMS 4.1.0 – 4.1.9 and 5.0.0 – 5.0.5 do not work with
+django-treebeard ≥ 5; use 4.1.10 / 5.0.6 or newer.
 
 ## Installation
 
 ```bash
-pip install djangocms-cookie-love
+pip install djangocms-cookie-love         # plain Django
+pip install "djangocms-cookie-love[cms]"  # with django CMS
 ```
 
 Add to your `INSTALLED_APPS`:
@@ -130,7 +139,8 @@ Run migrations:
 python manage.py migrate
 ```
 
-This creates default cookie groups (Essential, Analytics, Marketing, Preferences).
+When you add the first configuration in the admin without entering cookie groups, the
+default groups are created (Essential, Analytics, Marketing, Preferences).
 
 ## Quick Start
 
@@ -144,24 +154,42 @@ This creates default cookie groups (Essential, Analytics, Marketing, Preferences
     {% cookie_love_css %}
   </head>
   <body>
-    ... {% cookie_love_banner %} {% cookie_love_js %}
+    ... {% cookie_love_banner %}
   </body>
 </html>
 ```
 
+The banner loads its own CSS and JavaScript. `{% cookie_love_css %}` in the `<head>` is
+optional and avoids a flash of unstyled content.
+
 ### Option 2: Django CMS Plugin
+
+Only available when `cms` is in your `INSTALLED_APPS`.
 
 Add the **Cookie Consent Banner** plugin to any CMS placeholder. The banner renders automatically with all configuration from the admin.
 
 > **Note:** Use either the template tag _or_ the plugin, not both – otherwise the banner appears twice.
+
+### Adding django CMS to an existing project
+
+With django CMS, the configuration has two extra fields to select CMS pages for the
+privacy policy and imprint. Their database columns are only created if `cms` is in
+`INSTALLED_APPS` when the migrations run. If you used this package without CMS before,
+add django CMS to `INSTALLED_APPS` and run this before `migrate` (your data is kept):
+
+```bash
+python manage.py cookie_love_add_page_fields
+python manage.py migrate
+```
 
 ## Configuration
 
 ```python
 # settings.py
 
-# Required
-COOKIE_LOVE_IP_SALT = "your-secret-salt-here"        # Salt for IP address hashing
+# Recommended: long random string, keep it secret. Without it, a salt is derived from
+# SECRET_KEY, so the hashes of the same IP address change when you rotate that key.
+COOKIE_LOVE_IP_SALT = "your-secret-salt-here"
 
 # Optional (shown with defaults)
 COOKIE_LOVE_COOKIE_NAME = "cookie_love_consent"       # Browser cookie name
@@ -225,7 +253,7 @@ CookieLove.onConsent(function (groups, cookies) {
   console.log("Accepted cookies:", cookies);
 });
 
-// Revoke consent
+// Revoke consent, delete rejected cookies and reload the page
 CookieLove.revokeConsent();
 ```
 
@@ -241,6 +269,20 @@ document.addEventListener("cookie-love:revoke", function (e) {
   console.log("Consent revoked");
 });
 ```
+
+### Deleting cookies
+
+When a user rejects or revokes cookies, the cookies configured for the rejected groups are
+deleted and the page reloads. This matches the cookie name from the admin; use `*` as a
+wildcard (`_ga_*`). Browsers do not allow deleting cookies of other domains (e.g. `doubleclick.net`).
+Cookies limited to a path such as `/shop/` can only be deleted while the user is on a page below it.
+
+### HTTP API
+
+If you call the API without `cookie-love.js`, get a CSRF token from `csrf_token` in the response of
+`GET /cookie-love/api/consent/` and send it as `X-CSRFToken`. A token from the page does not work
+if the page comes from a cache. Send a random `Idempotency-Key` header (at least 16 characters) to
+repeat a request without storing the consent twice.
 
 ## Theming
 
@@ -324,7 +366,7 @@ Django's template loader will pick up your versions automatically — no setting
 
 1. **Cookie Consent Config** – Configure banner title, description, button labels, links, position. An initial consent version (`1.0`) is created automatically when you save a new config.
 2. **Cookie Groups** – Add/edit cookie categories with inline cookie management
-3. **Consent Versions** – Publish new versions to trigger re-consent. Create a new version with `requires_reconsent=True` whenever you make a significant policy change — all users will be shown the banner again.
+3. **Consent Versions** – Publish new versions to trigger re-consent. The current version follows your changes until the first user consents to it; after that, changes are documented as a new version (`1.0-auto1`) with the next consent, without asking users again. Create a new version with `requires_reconsent=True` whenever you make a significant policy change — all users will be shown the banner again.
 4. **User Consents** – Read-only audit log with CSV export
 
 ## Middleware
@@ -348,6 +390,11 @@ Use in templates:
 {% endif %}
 ```
 
+> **Warning:** Do not use these attributes for trackers on cached pages. django CMS caches pages for
+> anonymous visitors by default (`CMS_PAGE_CACHE`), so content rendered for a visitor who consented
+> would also be delivered to visitors who did not. Use [script blocking](#script-blocking) instead,
+> which works in the browser.
+
 ## Development
 
 ```bash
@@ -358,7 +405,9 @@ source .venv/bin/activate          # Linux/macOS
 # .venv\Scripts\activate           # Windows
 pip install -e ".[dev]"
 pre-commit install
-pytest
+pytest                                              # with django CMS
+pytest --ds=tests.settings_plain                    # without django CMS
+tox -p                                              # all supported versions
 ```
 
 ### Example Project
@@ -390,10 +439,10 @@ This package implements the following GDPR/TTDSG requirements:
 | Informed consent                  | Cookie name, provider, duration, purpose displayed           |
 | Revocable consent                 | `CookieLove.openSettings()` / `CookieLove.revokeConsent()`   |
 | Documented consent                | `UserConsent` model with timestamp, IP hash, version, method |
-| IP anonymization                  | SHA-256 hash with configurable salt                          |
+| IP anonymization                  | SHA-256 hash with secret salt                                |
 | Version tracking                  | `ConsentVersion` with automatic re-consent                   |
 | Essential cookies without consent | `is_required` groups are always active                       |
-| Immutable audit trail             | Admin blocks add/change/delete on `UserConsent`              |
+| Immutable audit trail             | Admin blocks add/change/delete on `UserConsent`; accepted groups are stored on the record |
 | Storage limitation (Art. 5(1)(e)) | `purge_old_consents` management command (default: 3 years)   |
 | User-Agent storage                | Stored pseudonymously for audit purposes; mention in your privacy policy |
 
@@ -419,9 +468,7 @@ python manage.py purge_old_consents --days=730
 
 ## Further Reading
 
-- [**TESTING.md**](TESTING.md) – Test coverage report (116 tests, 93% coverage)
-- [**idea/**](idea/) – Planned features and ideas
-  - [Plain Django support](idea/plain-django-support.md) – Making Django CMS optional
+- [**TESTING.md**](TESTING.md) – Test coverage report
 - [**CHANGELOG.md**](CHANGELOG.md) – Version history
 
 ## License

@@ -48,7 +48,11 @@ class TestCookieConsentConfig:
         assert len(snapshot["cookie_groups"]) == 2
         assert snapshot["cookie_groups"][0]["slug"] == "essential"
 
+    def test_initial_version_is_created_automatically(self, config):
+        assert config.get_current_version().version == "1.0"
+
     def test_get_current_version_none(self, config):
+        config.versions.all().delete()
         assert config.get_current_version() is None
 
     def test_get_current_version(self, config, version):

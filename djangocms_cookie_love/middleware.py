@@ -50,5 +50,5 @@ class CookieConsentMiddleware:
 
         request.cookie_consent = consent
         request.cookie_consent_required = False
-        request.cookie_consent_groups = list(consent.accepted_groups.values_list("slug", flat=True))
+        request.cookie_consent_groups = consent.get_accepted_group_slugs()
         request.cookie_consent_cookies = consent.get_accepted_cookie_slugs()

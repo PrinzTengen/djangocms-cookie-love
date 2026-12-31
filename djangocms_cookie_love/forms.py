@@ -2,6 +2,7 @@
 
 from django import forms
 
+from .compat import cms_installed
 from .models import CookieConsentConfig, CookieGroup
 
 
@@ -13,9 +14,9 @@ class CookieConsentConfigForm(forms.ModelForm):
         fields = [
             "title",
             "description",
-            "privacy_policy_page",
+            *(["privacy_policy_page"] if cms_installed() else []),
             "privacy_policy_url",
-            "imprint_page",
+            *(["imprint_page"] if cms_installed() else []),
             "imprint_url",
             "position",
             "accept_all_label",

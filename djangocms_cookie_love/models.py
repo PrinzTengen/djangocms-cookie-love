@@ -2,10 +2,18 @@
 
 import uuid
 
-from cms.models.fields import PageField
+from django.conf import settings
 from django.core.exceptions import ValidationError
-from django.db import models
+from django.db import models, transaction
+from django.utils import translation
+from django.utils.text import slugify
 from django.utils.translation import gettext_lazy as _
+
+from .compat import cms_installed
+from .constants import DEFAULT_COOKIE_GROUPS
+
+if cms_installed():
+    from .fields import OptionalPageField
 
 
 class CookieConsentConfig(models.Model):
@@ -29,28 +37,30 @@ class CookieConsentConfig(models.Model):
         ),
     )
 
-    privacy_policy_page = PageField(
-        blank=True,
-        null=True,
-        verbose_name=_("Privacy Policy Page"),
-        related_name="cookie_config_privacy_configs",
-        help_text=_("Select an internal CMS page for the privacy policy"),
-        on_delete=models.SET_NULL,
-    )
+    # The page fields only exist when django CMS is installed (see migration 0005).
+    if cms_installed():
+        privacy_policy_page = OptionalPageField(
+            blank=True,
+            null=True,
+            verbose_name=_("Privacy Policy Page"),
+            related_name="cookie_config_privacy_configs",
+            help_text=_("Select an internal CMS page for the privacy policy"),
+            on_delete=models.SET_NULL,
+        )
+
+        imprint_page = OptionalPageField(
+            blank=True,
+            null=True,
+            verbose_name=_("Imprint Page"),
+            related_name="cookie_config_imprint_configs",
+            help_text=_("Select an internal CMS page for the imprint"),
+            on_delete=models.SET_NULL,
+        )
 
     privacy_policy_url = models.URLField(
         blank=True,
         verbose_name=_("Privacy Policy URL (external)"),
         help_text=_("External URL – only used if no internal page is selected"),
-    )
-
-    imprint_page = PageField(
-        blank=True,
-        null=True,
-        verbose_name=_("Imprint Page"),
-        related_name="cookie_config_imprint_configs",
-        help_text=_("Select an internal CMS page for the imprint"),
-        on_delete=models.SET_NULL,
     )
 
     imprint_url = models.URLField(
@@ -129,20 +139,60 @@ class CookieConsentConfig(models.Model):
 
     def get_privacy_policy_link(self):
         """Return the URL for the privacy policy, preferring internal page if set."""
-        if self.privacy_policy_page:
-            return self.privacy_policy_page.get_absolute_url()
-        return self.privacy_policy_url or ""
+        page = getattr(self, "privacy_policy_page", None)  # absent without django CMS
+        return (page and page.get_absolute_url()) or self.privacy_policy_url or ""
 
     def get_imprint_link(self):
         """Return the URL for the imprint, preferring internal page if set."""
-        if self.imprint_page:
-            return self.imprint_page.get_absolute_url()
-        return self.imprint_url or ""
+        page = getattr(self, "imprint_page", None)  # absent without django CMS
+        return (page and page.get_absolute_url()) or self.imprint_url or ""
+
+    @transaction.atomic
+    def create_default_groups(self):
+        """Create the default cookie groups, unless this config already has groups."""
+        if self.cookie_groups.exists():
+            return []
+        groups = []
+        for data in DEFAULT_COOKIE_GROUPS:
+            if CookieGroup.objects.filter(slug=data["slug"]).exists():
+                continue  # slugs are unique across configs
+            group = CookieGroup.objects.create(
+                config=self,
+                name=str(data["name"]),
+                slug=data["slug"],
+                description=str(data["description"]),
+                is_required=data["is_required"],
+                is_default_enabled=data["is_default_enabled"],
+                order=data["order"],
+            )
+            for order, cookie in enumerate(data["cookies"]):
+                Cookie.objects.create(
+                    group=group,
+                    name=cookie["name"],
+                    slug=slugify(cookie["name"]),
+                    provider=str(cookie["provider"]),
+                    duration=str(cookie["duration"]),
+                    purpose=str(cookie["purpose"]),
+                    is_required=group.is_required,
+                    order=order,
+                )
+            groups.append(group)
+        return groups
 
     @classmethod
     def get_active(cls):
         """Return the currently active configuration, or None."""
         return cls.objects.filter(is_active=True).first()
+
+    @classmethod
+    def lock(cls, **filters):
+        """
+        Lock and return the matching config, or None. Must run in a transaction.
+
+        Recording a consent and editing the config or its groups both take this lock,
+        so a consent never mixes the state before and after an edit.
+        """
+        return cls.objects.select_for_update().filter(**filters).first()
 
     def get_current_version(self):
         """Return the latest published ConsentVersion for this config."""
@@ -150,6 +200,11 @@ class CookieConsentConfig(models.Model):
 
     def create_snapshot(self):
         """Create a JSON snapshot of the current config and its cookie groups."""
+        # Links to CMS pages depend on the active language, the snapshot must not
+        with translation.override(settings.LANGUAGE_CODE):
+            return self._build_snapshot()
+
+    def _build_snapshot(self):
         return {
             "title": str(self.title),
             "description": str(self.description),
@@ -259,7 +314,7 @@ class Cookie(models.Model):
     name = models.CharField(
         max_length=100,
         verbose_name=_("Cookie Name"),
-        help_text=_("Technical cookie name, e.g. _ga, _fbp"),
+        help_text=_("Technical cookie name, e.g. _ga, _fbp. Use * as a wildcard, e.g. _ga_*"),
     )
     slug = models.SlugField(
         max_length=100,
@@ -357,6 +412,40 @@ class ConsentVersion(models.Model):
             self.snapshot = self.config.create_snapshot()
         super().save(*args, **kwargs)
 
+    def sync_snapshot(self):
+        """
+        Bring the snapshot in line with the current config, if nobody consented to it yet.
+
+        Returns False if the snapshot is outdated but already part of the audit
+        trail: such changes need a new version.
+        """
+        current = self.config.create_snapshot()
+        if current == self.snapshot:
+            return True
+        if self.user_consents.exists():
+            return False
+        self.snapshot = current
+        self.save(update_fields=["snapshot"])
+        return True
+
+    def for_current_config(self):
+        """
+        Return a version whose snapshot matches the current config.
+
+        If this version is outdated but already used, a new one is created. It does not
+        ask users again: that is up to the admin.
+        """
+        if self.sync_snapshot():
+            return self
+        used = set(self.config.versions.values_list("version", flat=True))
+        base = self.version.split("-auto")[0][:10]
+        number = next(n for n in range(1, len(used) + 2) if f"{base}-auto{n}" not in used)
+        return ConsentVersion.objects.create(
+            config=self.config,
+            version=f"{base}-auto{number}",
+            change_description="Created automatically because the configuration was changed",
+        )
+
     @classmethod
     def get_current(cls, config=None):
         """Return the latest published version, optionally for a specific config."""
@@ -405,6 +494,13 @@ class UserConsent(models.Model):
         related_name="consents",
         verbose_name=_("Accepted Cookies"),
     )
+    accepted_snapshot = models.JSONField(
+        null=True,  # empty for records written by an older release during a deployment
+        blank=True,
+        editable=False,
+        verbose_name=_("Accepted Snapshot"),
+        help_text=_("Accepted groups and cookies at the time of consent, unaffected by later changes"),
+    )
 
     CONSENT_METHOD_CHOICES = [
         ("banner_accept_all", _("Banner – Accept All")),
@@ -432,19 +528,37 @@ class UserConsent(models.Model):
     def __str__(self):
         return f"Consent {self.consent_id} (v{self.version.version})"
 
+    @staticmethod
+    def build_snapshot(groups, cookies):
+        """Return the audit record of accepted groups and cookies."""
+        return {
+            "groups": [{"slug": group.slug, "name": group.name} for group in groups],
+            "cookies": [f"{cookie.group.slug}:{cookie.slug}" for cookie in cookies],
+        }
+
+    def get_accepted_snapshot(self):
+        """Return the stored audit record, or build it for records created without one."""
+        return self.accepted_snapshot or self.build_snapshot(
+            self.accepted_groups.all(), self.accepted_cookies.select_related("group")
+        )
+
+    def get_accepted_group_slugs(self):
+        """Return the slugs of all accepted groups."""
+        return [group["slug"] for group in self.get_accepted_snapshot()["groups"]]
+
     def get_accepted_cookie_slugs(self):
         """Return a list of all accepted cookie slugs in 'group_slug:cookie_slug' format."""
-        return [f"{c.group.slug}:{c.slug}" for c in self.accepted_cookies.select_related("group").all()]
+        return self.get_accepted_snapshot()["cookies"]
 
     def is_cookie_accepted(self, cookie_slug):
         """
         Check if a specific cookie is accepted.
         cookie_slug can be 'group_slug:cookie_slug' or just 'cookie_slug'.
         """
+        accepted = self.get_accepted_cookie_slugs()
         if ":" in cookie_slug:
-            group_slug, slug = cookie_slug.split(":", 1)
-            return self.accepted_cookies.filter(group__slug=group_slug, slug=slug).exists()
-        return self.accepted_cookies.filter(slug=cookie_slug).exists()
+            return cookie_slug in accepted
+        return cookie_slug in [ref.split(":", 1)[1] for ref in accepted]
 
     def is_valid(self):
         """

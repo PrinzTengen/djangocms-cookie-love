@@ -2,11 +2,34 @@
 
 import csv
 
-from django.contrib import admin
+from django.contrib import admin, messages
+from django.db import transaction
 from django.http import HttpResponse
 from django.utils.translation import gettext_lazy as _
 
+from .compat import cms_installed
 from .models import ConsentVersion, Cookie, CookieConsentConfig, CookieGroup, UserConsent
+
+
+def sync_current_version(request, config):
+    """Keep the current version's snapshot up to date, or tell the admin to publish a new one."""
+    version = config.get_current_version()
+    if version and not version.sync_snapshot():
+        messages.warning(
+            request,
+            _(
+                "Users have already consented to version %(version)s, which does not include your changes. "
+                "They will be documented as a new version with the next consent. "
+                "Publish a new version yourself if users should be asked again."
+            )
+            % {"version": version.version},
+        )
+
+
+def csv_safe(value):
+    """Prevent spreadsheet programs from running user-supplied text as a formula."""
+    return f"'{value}" if value.startswith(("=", "+", "-", "@", "\t", "\r")) else value
+
 
 # ---------------------------------------------------------------------------
 # Inline
@@ -71,9 +94,9 @@ class CookieConsentConfigAdmin(admin.ModelAdmin):
             _("Links"),
             {
                 "fields": [
-                    "privacy_policy_page",
+                    *(["privacy_policy_page"] if cms_installed() else []),
                     "privacy_policy_url",
-                    "imprint_page",
+                    *(["imprint_page"] if cms_installed() else []),
                     "imprint_url",
                 ],
             },
@@ -105,6 +128,17 @@ class CookieConsentConfigAdmin(admin.ModelAdmin):
             return False
         return super().has_add_permission(request)
 
+    def save_model(self, request, obj, form, change):
+        CookieConsentConfig.lock(pk=obj.pk)
+        super().save_model(request, obj, form, change)
+
+    def save_related(self, request, form, formsets, change):
+        """Add the default groups to a new config and update the version snapshot."""
+        super().save_related(request, form, formsets, change)
+        if not change:
+            form.instance.create_default_groups()
+        sync_current_version(request, form.instance)
+
 
 # ---------------------------------------------------------------------------
 # CookieGroup  (own admin page with CookieInline)
@@ -134,6 +168,27 @@ class CookieGroupAdmin(admin.ModelAdmin):
     def cookie_count(self, obj):
         return obj.cookie_items.count()
 
+    def save_model(self, request, obj, form, change):
+        CookieConsentConfig.lock(pk=obj.config_id)
+        super().save_model(request, obj, form, change)
+
+    def save_related(self, request, form, formsets, change):
+        super().save_related(request, form, formsets, change)
+        sync_current_version(request, form.instance.config)
+
+    def delete_model(self, request, obj):
+        config = CookieConsentConfig.lock(pk=obj.config_id)
+        super().delete_model(request, obj)
+        sync_current_version(request, config)
+
+    @transaction.atomic
+    def delete_queryset(self, request, queryset):
+        config_ids = sorted(set(queryset.order_by().values_list("config_id", flat=True)))
+        configs = [CookieConsentConfig.lock(pk=pk) for pk in config_ids]
+        super().delete_queryset(request, queryset)
+        for config in configs:
+            sync_current_version(request, config)
+
 
 # ---------------------------------------------------------------------------
 # ConsentVersion
@@ -158,6 +213,7 @@ class ConsentVersionAdmin(admin.ModelAdmin):
 
     def save_model(self, request, obj, form, change):
         """Auto-generate snapshot from config on creation."""
+        CookieConsentConfig.lock(pk=obj.config_id)
         if not change:
             obj.snapshot = obj.config.create_snapshot()
         super().save_model(request, obj, form, change)
@@ -187,6 +243,7 @@ class UserConsentAdmin(admin.ModelAdmin):
         "user_agent",
         "accepted_groups",
         "accepted_cookies",
+        "accepted_snapshot",
         "consent_method",
         "consent_given_at",
     ]
@@ -222,16 +279,16 @@ class UserConsentAdmin(admin.ModelAdmin):
         for consent in queryset.select_related("version").prefetch_related(
             "accepted_groups", "accepted_cookies__group"
         ):
-            writer.writerow(
-                [
-                    str(consent.consent_id),
-                    str(consent.version),
-                    consent.ip_hash,
-                    consent.user_agent,
-                    consent.get_consent_method_display(),
-                    ", ".join(g.name for g in consent.accepted_groups.all()),
-                    ", ".join(f"{c.group.slug}:{c.slug}" for c in consent.accepted_cookies.all()),
-                    consent.consent_given_at.isoformat(),
-                ]
-            )
+            accepted = consent.get_accepted_snapshot()
+            row = [
+                str(consent.consent_id),
+                str(consent.version),
+                consent.ip_hash,
+                consent.user_agent,
+                consent.get_consent_method_display(),
+                ", ".join(group["name"] for group in accepted["groups"]),
+                ", ".join(accepted["cookies"]),
+                consent.consent_given_at.isoformat(),
+            ]
+            writer.writerow([csv_safe(value) for value in row])
         return response

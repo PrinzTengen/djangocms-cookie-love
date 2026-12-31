@@ -1,6 +1,12 @@
 """Tests for CMS plugin and template tags."""
 
+import pytest
+from django.apps import apps
+from django.template import Context, Template
+from django.test import RequestFactory
 
+
+@pytest.mark.skipif(not apps.is_installed("cms"), reason="requires django CMS")
 class TestCookieConsentPlugin:
     def test_plugin_registered(self, db):
         from cms.plugin_pool import plugin_pool
@@ -47,3 +53,11 @@ class TestTemplateTags:
         assert "cookie-love.js" in str(output)
         assert "<script" in str(output)
         assert "defer" in str(output)
+
+    def test_cookie_love_banner_renders(self, config, essential_group, analytics_group):
+        """The banner works via template tag, with or without django CMS."""
+        html = Template("{% load cookie_love_tags %}{% cookie_love_banner %}").render(
+            Context({"request": RequestFactory().get("/")})
+        )
+        assert 'id="cookie-love-banner"' in html
+        assert 'id="cl-toggle-analytics"' in html
