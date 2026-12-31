@@ -139,7 +139,8 @@ Run migrations:
 python manage.py migrate
 ```
 
-This creates default cookie groups (Essential, Analytics, Marketing, Preferences).
+When you add the first configuration in the admin without entering cookie groups, the
+default groups are created (Essential, Analytics, Marketing, Preferences).
 
 ## Quick Start
 
@@ -153,10 +154,13 @@ This creates default cookie groups (Essential, Analytics, Marketing, Preferences
     {% cookie_love_css %}
   </head>
   <body>
-    ... {% cookie_love_banner %} {% cookie_love_js %}
+    ... {% cookie_love_banner %}
   </body>
 </html>
 ```
+
+The banner loads its own CSS and JavaScript. `{% cookie_love_css %}` in the `<head>` is
+optional and avoids a flash of unstyled content.
 
 ### Option 2: Django CMS Plugin
 
@@ -169,13 +173,12 @@ Add the **Cookie Consent Banner** plugin to any CMS placeholder. The banner rend
 ### Adding django CMS to an existing project
 
 With django CMS, the configuration has two extra fields to select CMS pages for the
-privacy policy and imprint. Their database columns are created by migration `0005`,
-but only if `cms` is in `INSTALLED_APPS` when it runs. If you used this package without
-CMS before, re-run that migration (your data is kept):
+privacy policy and imprint. Their database columns are only created if `cms` is in
+`INSTALLED_APPS` when the migrations run. If you used this package without CMS before,
+add django CMS to `INSTALLED_APPS` and run this before `migrate` (your data is kept):
 
 ```bash
-python manage.py migrate djangocms_cookie_love 0004   # before adding "cms"
-# now add django CMS to INSTALLED_APPS
+python manage.py cookie_love_add_page_fields
 python manage.py migrate
 ```
 
@@ -184,8 +187,8 @@ python manage.py migrate
 ```python
 # settings.py
 
-# Required
-COOKIE_LOVE_IP_SALT = "your-secret-salt-here"        # Salt for IP address hashing
+# Required (a system check warns if it is missing)
+COOKIE_LOVE_IP_SALT = "your-secret-salt-here"        # Long random string, keep it secret
 
 # Optional (shown with defaults)
 COOKIE_LOVE_COOKIE_NAME = "cookie_love_consent"       # Browser cookie name
@@ -249,7 +252,7 @@ CookieLove.onConsent(function (groups, cookies) {
   console.log("Accepted cookies:", cookies);
 });
 
-// Revoke consent
+// Revoke consent, delete rejected cookies and reload the page
 CookieLove.revokeConsent();
 ```
 
@@ -265,6 +268,12 @@ document.addEventListener("cookie-love:revoke", function (e) {
   console.log("Consent revoked");
 });
 ```
+
+### Deleting cookies
+
+When a user rejects or revokes cookies, the cookies configured for the rejected groups are
+deleted and the page reloads. This matches the cookie name from the admin; use `*` as a
+wildcard (`_ga_*`). Browsers do not allow deleting cookies of other domains (e.g. `doubleclick.net`).
 
 ## Theming
 
@@ -348,7 +357,7 @@ Django's template loader will pick up your versions automatically — no setting
 
 1. **Cookie Consent Config** – Configure banner title, description, button labels, links, position. An initial consent version (`1.0`) is created automatically when you save a new config.
 2. **Cookie Groups** – Add/edit cookie categories with inline cookie management
-3. **Consent Versions** – Publish new versions to trigger re-consent. Create a new version with `requires_reconsent=True` whenever you make a significant policy change — all users will be shown the banner again.
+3. **Consent Versions** – Publish new versions to trigger re-consent. The current version follows your changes until the first user consents to it; after that, the admin reminds you to publish a new one. Create a new version with `requires_reconsent=True` whenever you make a significant policy change — all users will be shown the banner again.
 4. **User Consents** – Read-only audit log with CSV export
 
 ## Middleware
@@ -419,7 +428,7 @@ This package implements the following GDPR/TTDSG requirements:
 | IP anonymization                  | SHA-256 hash with configurable salt                          |
 | Version tracking                  | `ConsentVersion` with automatic re-consent                   |
 | Essential cookies without consent | `is_required` groups are always active                       |
-| Immutable audit trail             | Admin blocks add/change/delete on `UserConsent`              |
+| Immutable audit trail             | Admin blocks add/change/delete on `UserConsent`; accepted groups are stored on the record |
 | Storage limitation (Art. 5(1)(e)) | `purge_old_consents` management command (default: 3 years)   |
 | User-Agent storage                | Stored pseudonymously for audit purposes; mention in your privacy policy |
 

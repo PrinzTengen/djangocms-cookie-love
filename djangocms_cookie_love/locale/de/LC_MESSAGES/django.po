@@ -10,12 +10,13 @@ msgstr ""
 "POT-Creation-Date: 2026-02-15 11:27-0600\n"
 "PO-Revision-Date: 2026-02-15 12:00-0600\n"
 "Last-Translator: Noelp Max <noelpmax@gmail.com>\n"
-"Language-Team: German\n"
 "Language: de\n"
-"MIME-Version: 1.0\n"
-"Content-Type: text/plain; charset=UTF-8\n"
-"Content-Transfer-Encoding: 8bit\n"
+"Language-Team: German\n"
 "Plural-Forms: nplurals=2; plural=(n != 1);\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Generated-By: Babel 2.19.0\n"
 
 #: admin.py:54
 msgid "Links"
@@ -63,29 +64,12 @@ msgstr "Haupttext, der im Cookie-Banner angezeigt wird"
 
 #: models.py:25
 msgid ""
-"We use cookies to improve your experience on our website. Some cookies are "
-"essential for the website to function, while others help us understand how "
-"you use our site."
+"We use cookies to improve your experience on our website. Some cookies are essential for the "
+"website to function, while others help us understand how you use our site."
 msgstr ""
-"Wir verwenden Cookies, um Ihre Erfahrung auf unserer Website zu verbessern. "
-"Einige Cookies sind für die Funktion der Website unerlässlich, während "
-"andere uns helfen zu verstehen, wie Sie unsere Website nutzen."
-
-#: models.py:32
-msgid "Privacy Policy URL"
-msgstr "Datenschutzerklärung-URL"
-
-#: models.py:33
-msgid "Link to privacy policy page"
-msgstr "Link zur Datenschutzerklärung"
-
-#: models.py:37
-msgid "Imprint URL"
-msgstr "Impressum-URL"
-
-#: models.py:38
-msgid "Link to imprint/legal notice page"
-msgstr "Link zum Impressum"
+"Wir verwenden Cookies, um Ihre Erfahrung auf unserer Website zu verbessern. Einige Cookies sind "
+"für die Funktion der Website unerlässlich, während andere uns helfen zu verstehen, wie Sie unsere"
+" Website nutzen."
 
 #: models.py:43
 msgid "Bottom Bar"
@@ -196,12 +180,13 @@ msgid "Cookies"
 msgstr "Cookies"
 
 #: models.py:180
+#, python-brace-format
 msgid ""
-"List of cookies: [{\"name\": \"...\", \"provider\": \"...\", \"duration\": "
-"\"...\", \"purpose\": \"...\"}]"
+"List of cookies: [{\"name\": \"...\", \"provider\": \"...\", \"duration\": \"...\", \"purpose\": "
+"\"...\"}]"
 msgstr ""
-"Liste der Cookies: [{\"name\": \"...\", \"provider\": \"...\", \"duration\":"
-" \"...\", \"purpose\": \"...\"}]"
+"Liste der Cookies: [{\"name\": \"...\", \"provider\": \"...\", \"duration\": \"...\", "
+"\"purpose\": \"...\"}]"
 
 #: models.py:186
 msgid "Cookie Group"
@@ -212,11 +197,8 @@ msgid "Cookie Groups"
 msgstr "Cookie-Gruppen"
 
 #: models.py:197
-msgid ""
-"Only required cookie groups may be enabled by default (GDPR compliance)."
-msgstr ""
-"Nur erforderliche Cookie-Gruppen dürfen standardmäßig aktiviert sein "
-"(DSGVO-Konformität)."
+msgid "Only required cookie groups may be enabled by default (GDPR compliance)."
+msgstr "Nur erforderliche Cookie-Gruppen dürfen standardmäßig aktiviert sein (DSGVO-Konformität)."
 
 #: models.py:215
 msgid "Version"
@@ -248,7 +230,9 @@ msgstr "Momentaufnahme"
 
 #: models.py:232
 msgid "Complete snapshot of config and cookie groups at time of publishing"
-msgstr "Vollständige Momentaufnahme der Konfiguration und Cookie-Gruppen zum Zeitpunkt der Veröffentlichung"
+msgstr ""
+"Vollständige Momentaufnahme der Konfiguration und Cookie-Gruppen zum Zeitpunkt der "
+"Veröffentlichung"
 
 #: models.py:236 models.py:275
 msgid "Consent Version"
@@ -350,7 +334,7 @@ msgstr "Zweck"
 msgid "Close"
 msgstr "Schließen"
 
-#: models.py Cookie model
+#: Cookie model models.py
 msgid "Cookie Name"
 msgstr "Cookie-Name"
 
@@ -369,15 +353,6 @@ msgstr "Erforderliche Cookies können vom Nutzer nicht abgewählt werden"
 msgid "Cookie"
 msgstr "Cookie"
 
-msgid "Cookies"
-msgstr "Cookies"
-
-msgid "Cookie Group"
-msgstr "Cookie-Gruppe"
-
-msgid "Technical cookie name, e.g. _ga, _fbp"
-msgstr "Technischer Cookie-Name, z.B. _ga, _fbp"
-
 msgid "Unique identifier within the group, used for API identification"
 msgstr "Eindeutiger Bezeichner innerhalb der Gruppe, für API-Identifikation"
 
@@ -386,3 +361,119 @@ msgstr "Cookies in einer erforderlichen Gruppe müssen ebenfalls als erforderlic
 
 msgid "Accepted Cookies"
 msgstr "Akzeptierte Cookies"
+
+#: admin.py
+#, python-format
+msgid ""
+"Users have already consented to version %(version)s, which does not include your changes. Publish"
+" a new consent version so that they are documented."
+msgstr ""
+"Nutzer haben bereits in Version %(version)s eingewilligt, die Ihre Änderungen nicht enthält. "
+"Veröffentlichen Sie eine neue Einwilligungs-Version, damit sie dokumentiert sind."
+
+#: constants.py
+msgid "Essential"
+msgstr "Notwendig"
+
+#: constants.py
+msgid "Required for the website to function properly. These cookies cannot be deactivated."
+msgstr ""
+"Erforderlich, damit die Website richtig funktioniert. Diese Cookies können nicht deaktiviert "
+"werden."
+
+#: constants.py
+msgid "This website"
+msgstr "Diese Website"
+
+#: constants.py
+msgid "Session"
+msgstr "Sitzung"
+
+#: constants.py
+msgid "Session management"
+msgstr "Sitzungsverwaltung"
+
+#: constants.py
+msgid "1 year"
+msgstr "1 Jahr"
+
+#: constants.py
+msgid "CSRF protection"
+msgstr "CSRF-Schutz"
+
+#: constants.py
+#, python-brace-format
+msgid "{days} days"
+msgstr "{days} Tage"
+
+#: constants.py
+msgid "Stores your cookie consent preferences"
+msgstr "Speichert Ihre Cookie-Einwilligung"
+
+#: constants.py
+msgid "Analytics"
+msgstr "Analyse"
+
+#: constants.py
+msgid "Help us understand how visitors use our website so we can improve it."
+msgstr "Helfen uns zu verstehen, wie Besucher unsere Website nutzen, damit wir sie verbessern können."
+
+#: constants.py
+msgid "Marketing"
+msgstr "Marketing"
+
+#: constants.py
+msgid "Used to deliver personalized advertisements and track their effectiveness."
+msgstr "Werden verwendet, um personalisierte Werbung auszuspielen und deren Wirksamkeit zu messen."
+
+#: constants.py
+msgid "Preferences"
+msgstr "Präferenzen"
+
+#: constants.py
+msgid "Allow the website to remember your preferences such as language or region."
+msgstr "Ermöglichen es der Website, sich Einstellungen wie Sprache oder Region zu merken."
+
+#: models.py
+msgid "Privacy Policy Page"
+msgstr "Datenschutz-Seite"
+
+#: models.py
+msgid "Select an internal CMS page for the privacy policy"
+msgstr "Interne CMS-Seite für die Datenschutzerklärung auswählen"
+
+#: models.py
+msgid "Imprint Page"
+msgstr "Impressum-Seite"
+
+#: models.py
+msgid "Select an internal CMS page for the imprint"
+msgstr "Interne CMS-Seite für das Impressum auswählen"
+
+#: models.py
+msgid "Privacy Policy URL (external)"
+msgstr "Datenschutz-URL (extern)"
+
+#: models.py
+msgid "External URL – only used if no internal page is selected"
+msgstr "Externe URL – wird nur verwendet, wenn keine interne Seite ausgewählt ist"
+
+#: models.py
+msgid "Imprint URL (external)"
+msgstr "Impressum-URL (extern)"
+
+#: models.py
+msgid "Technical cookie name, e.g. _ga, _fbp. Use * as a wildcard, e.g. _ga_*"
+msgstr "Technischer Cookie-Name, z. B. _ga, _fbp. * dient als Platzhalter, z. B. _ga_*"
+
+#: models.py
+msgid "Accepted Snapshot"
+msgstr "Nachweis der Einwilligung"
+
+#: models.py
+msgid "Accepted groups and cookies at the time of consent, unaffected by later changes"
+msgstr "Akzeptierte Gruppen und Cookies zum Zeitpunkt der Einwilligung, unabhängig von späteren Änderungen"
+
+#: templates/djangocms_cookie_love/includes/cookie_group.html
+msgid "active"
+msgstr "aktiv"

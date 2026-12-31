@@ -2,6 +2,7 @@
 
 import json
 
+from django.db import transaction
 from django.http import JsonResponse
 from django.views.decorators.csrf import csrf_protect
 
@@ -13,7 +14,7 @@ from .constants import (
     COOKIE_SECURE,
 )
 from .models import Cookie, CookieConsentConfig, CookieGroup, UserConsent
-from .utils import get_client_ip, hash_ip
+from .utils import find_rejected_cookies, get_client_ip, hash_ip
 
 # ---------------------------------------------------------------------------
 # GET /cookie-love/api/config/
@@ -112,12 +113,51 @@ def _get_consent_status(request):
     )
 
 
+def _is_string_list(value):
+    return isinstance(value, list) and all(isinstance(item, str) for item in value)
+
+
+def _record_consent(request, version, groups, cookies, method):
+    """Store a consent decision together with an audit record of what was accepted."""
+    groups = list(groups)
+    cookies = list(cookies.select_related("group"))
+    with transaction.atomic():
+        version.sync_snapshot()
+        consent = UserConsent.objects.create(
+            version=version,
+            ip_hash=hash_ip(get_client_ip(request)),
+            user_agent=request.META.get("HTTP_USER_AGENT", ""),
+            consent_method=method,
+            accepted_snapshot=UserConsent.build_snapshot(groups, cookies),
+        )
+        consent.accepted_groups.set(groups)
+        consent.accepted_cookies.set(cookies)
+    return consent
+
+
+def _finish_response(response, consent, removed_cookies):
+    """Set the consent cookie and delete cookies the user did not accept."""
+    for name in removed_cookies:
+        response.delete_cookie(name)
+    response.set_cookie(
+        COOKIE_NAME,
+        str(consent.consent_id),
+        max_age=COOKIE_DURATION * 86400,
+        secure=COOKIE_SECURE,
+        samesite=COOKIE_SAMESITE,
+        httponly=COOKIE_HTTPONLY,
+    )
+    return response
+
+
 def _save_consent(request):
     """Create a new UserConsent from the submitted data."""
     try:
         data = json.loads(request.body)
     except (json.JSONDecodeError, ValueError):
         return JsonResponse({"error": "Invalid JSON"}, status=400)
+    if not isinstance(data, dict):
+        return JsonResponse({"error": "Request body must be a JSON object"}, status=400)
 
     accepted_slugs = data.get("accepted_groups", [])
     accepted_cookie_refs = data.get("accepted_cookies", [])
@@ -132,11 +172,11 @@ def _save_consent(request):
         )
 
     # Validate accepted_groups
-    if not isinstance(accepted_slugs, list):
+    if not _is_string_list(accepted_slugs):
         return JsonResponse({"error": "accepted_groups must be a list of slugs"}, status=400)
 
     # Validate accepted_cookies
-    if not isinstance(accepted_cookie_refs, list):
+    if not _is_string_list(accepted_cookie_refs):
         return JsonResponse(
             {"error": "accepted_cookies must be a list of 'group_slug:cookie_slug' strings"},
             status=400,
@@ -182,14 +222,8 @@ def _save_consent(request):
     required_cookies = Cookie.objects.filter(group__in=required_groups)
     all_cookies = (group_cookies | individual_cookies | required_cookies).distinct()
 
-    consent = UserConsent.objects.create(
-        version=current_version,
-        ip_hash=hash_ip(get_client_ip(request)),
-        user_agent=request.META.get("HTTP_USER_AGENT", ""),
-        consent_method=consent_method,
-    )
-    consent.accepted_groups.set(all_groups)
-    consent.accepted_cookies.set(all_cookies)
+    consent = _record_consent(request, current_version, all_groups, all_cookies, consent_method)
+    removed_cookies = find_rejected_cookies(request, config, all_cookies)
 
     response = JsonResponse(
         {
@@ -197,22 +231,13 @@ def _save_consent(request):
             "version": current_version.version,
             "accepted_groups": list(all_groups.values_list("slug", flat=True)),
             "accepted_cookies": consent.get_accepted_cookie_slugs(),
+            "removed_cookies": removed_cookies,
             "consent_given_at": consent.consent_given_at.isoformat(),
         },
         status=201,
     )
 
-    # Set consent cookie
-    response.set_cookie(
-        COOKIE_NAME,
-        str(consent.consent_id),
-        max_age=COOKIE_DURATION * 86400,
-        secure=COOKIE_SECURE,
-        samesite=COOKIE_SAMESITE,
-        httponly=COOKIE_HTTPONLY,
-    )
-
-    return response
+    return _finish_response(response, consent, removed_cookies)
 
 
 # ---------------------------------------------------------------------------
@@ -238,31 +263,17 @@ def revoke_view(request):
     essential_groups = CookieGroup.objects.filter(config=config, is_required=True)
     essential_cookies = Cookie.objects.filter(group__in=essential_groups)
 
-    consent = UserConsent.objects.create(
-        version=current_version,
-        ip_hash=hash_ip(get_client_ip(request)),
-        user_agent=request.META.get("HTTP_USER_AGENT", ""),
-        consent_method="revoke",
-    )
-    consent.accepted_groups.set(essential_groups)
-    consent.accepted_cookies.set(essential_cookies)
+    consent = _record_consent(request, current_version, essential_groups, essential_cookies, "revoke")
+    removed_cookies = find_rejected_cookies(request, config, essential_cookies)
 
     response = JsonResponse(
         {
             "consent_id": str(consent.consent_id),
             "accepted_groups": list(essential_groups.values_list("slug", flat=True)),
+            "accepted_cookies": consent.get_accepted_cookie_slugs(),
+            "removed_cookies": removed_cookies,
             "revoked_at": consent.consent_given_at.isoformat(),
         }
     )
 
-    # Update consent cookie
-    response.set_cookie(
-        COOKIE_NAME,
-        str(consent.consent_id),
-        max_age=COOKIE_DURATION * 86400,
-        secure=COOKIE_SECURE,
-        samesite=COOKIE_SAMESITE,
-        httponly=COOKIE_HTTPONLY,
-    )
-
-    return response
+    return _finish_response(response, consent, removed_cookies)

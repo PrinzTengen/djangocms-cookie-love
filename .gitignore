@@ -47,6 +47,7 @@ Thumbs.db
 
 # Compiled translations
 *.mo
+!djangocms_cookie_love/locale/**/*.mo
 
 # Ruff
 .ruff_cache/

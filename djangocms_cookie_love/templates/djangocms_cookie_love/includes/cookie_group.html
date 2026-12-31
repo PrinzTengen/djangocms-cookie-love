@@ -9,7 +9,7 @@
     </div>
     {% include "djangocms_cookie_love/includes/toggle_switch.html" with group=group %}
   </div>
-  <span class="cl-group__hint" data-group-slug="{{ group.slug }}"></span>
+  <span class="cl-group__hint" data-group-slug="{{ group.slug }}" data-active-label="{% trans 'active' %}"></span>
   <p class="cl-group__description">{{ group.description }}</p>
 
   {% with cookies=group.cookie_items.all %}

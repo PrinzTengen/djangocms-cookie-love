@@ -18,13 +18,13 @@
       <p class="cl-banner__text">{{ cookie_config.description }}</p>
 
       <div class="cl-banner__links">
-        {% if cookie_config.privacy_policy_url %}
-        <a href="{{ cookie_config.privacy_policy_url }}" class="cl-banner__link" target="_blank" rel="noopener">
+        {% if cookie_config.get_privacy_policy_link %}
+        <a href="{{ cookie_config.get_privacy_policy_link }}" class="cl-banner__link" target="_blank" rel="noopener">
           {% trans "Privacy Policy" %}
         </a>
         {% endif %}
-        {% if cookie_config.imprint_url %}
-        <a href="{{ cookie_config.imprint_url }}" class="cl-banner__link" target="_blank" rel="noopener">
+        {% if cookie_config.get_imprint_link %}
+        <a href="{{ cookie_config.get_imprint_link }}" class="cl-banner__link" target="_blank" rel="noopener">
           {% trans "Imprint" %}
         </a>
         {% endif %}

@@ -13,10 +13,14 @@
  *   CookieLove.hasConsent(slug)  – Check if a group is consented
  *   CookieLove.hasCookieConsent(groupSlug, cookieSlug) – Check cookie-level consent
  *   CookieLove.onConsent(cb)     – Register callback for consent changes
- *   CookieLove.revokeConsent()   – Revoke all optional consent
+ *   CookieLove.revokeConsent()   – Revoke all optional consent and reload the page
  */
 (function () {
   "use strict";
+
+  // The banner and {% cookie_love_js %} may both load this file: run it only once,
+  // otherwise every click would be handled (and saved) twice.
+  if (window.CookieLove) return;
 
   // ---------------------------------------------------------------------------
   // State
@@ -45,6 +49,22 @@
       new RegExp("(^| )" + name + "=([^;]+)")
     );
     return match ? decodeURIComponent(match[2]) : null;
+  }
+
+  /**
+   * Delete cookies on the current host and all parent domains. The server has
+   * already deleted host-only cookies, but trackers such as Google Analytics set
+   * theirs on the parent domain. Cookies of other sites cannot be deleted.
+   */
+  function deleteCookies(names) {
+    const parts = window.location.hostname.split(".");
+    const expired = "=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/";
+    (names || []).forEach(function (name) {
+      document.cookie = name + expired;
+      for (let i = 0; i < parts.length; i++) {
+        document.cookie = name + expired + "; domain=" + parts.slice(i).join(".");
+      }
+    });
   }
 
   // ---------------------------------------------------------------------------
@@ -220,7 +240,8 @@
     hide(state.banner);
     hide(state.modal);
     if (state.modal) disableFocusTrap(state.modal);
-    // Reload the page so blocked resources are loaded with the new consent state
+    deleteCookies(result.removed_cookies);
+    // Reload so that blocked resources load and rejected scripts stop running
     window.location.reload();
   }
 
@@ -419,6 +440,8 @@
       if (cb.checked) checked++;
     });
 
+    const activeLabel = hint.getAttribute("data-active-label") || "active";
+
     // Remove old modifier classes
     hint.classList.remove(
       "cl-group__hint--all",
@@ -430,10 +453,10 @@
       hint.textContent = "";
       hint.classList.add("cl-group__hint--none");
     } else if (checked === total) {
-      hint.textContent = total + " / " + total + " active";
+      hint.textContent = total + " / " + total + " " + activeLabel;
       hint.classList.add("cl-group__hint--all");
     } else {
-      hint.textContent = checked + " / " + total + " active";
+      hint.textContent = checked + " / " + total + " " + activeLabel;
       hint.classList.add("cl-group__hint--partial");
     }
   }
@@ -682,17 +705,15 @@
           console.error("[CookieLove]", err.message);
           return;
         }
-        state.acceptedGroups = result.accepted_groups || [];
-        state.acceptedCookies = result.accepted_cookies || [];
-        notifyListeners(state.acceptedGroups, state.acceptedCookies);
         document.dispatchEvent(
           new CustomEvent("cookie-love:revoke", {
             detail: {
-              acceptedGroups: state.acceptedGroups,
-              acceptedCookies: state.acceptedCookies,
+              acceptedGroups: result.accepted_groups || [],
+              acceptedCookies: result.accepted_cookies || [],
             },
           })
         );
+        handleConsentResult(null, result);
       });
     },
   };

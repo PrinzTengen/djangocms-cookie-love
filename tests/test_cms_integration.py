@@ -8,7 +8,9 @@ from pathlib import Path
 import pytest
 from django.apps import apps
 from django.contrib.auth.models import User
+from django.core.management import CommandError, call_command
 from django.db import connection
+from django.template.loader import render_to_string
 from django.urls import reverse
 
 from djangocms_cookie_love.models import CookieConsentConfig
@@ -41,6 +43,10 @@ class TestWithoutCMS:
         assert not hasattr(CookieConsentConfig, "privacy_policy_page")
         assert not PAGE_COLUMNS & config_columns()
 
+    def test_add_page_fields_requires_cms(self, db):
+        with pytest.raises(CommandError):
+            call_command("cookie_love_add_page_fields")
+
     def test_links_use_external_urls(self, config):
         assert config.get_privacy_policy_link() == "https://example.com/privacy"
         assert config.get_imprint_link() == "https://example.com/imprint"
@@ -65,6 +71,23 @@ class TestWithCMS:
         assert config.get_privacy_policy_link() == page.get_absolute_url()
         assert config.get_imprint_link() == "https://example.com/imprint"
 
+    def test_deleting_the_page_keeps_the_config(self, config, consent, page):
+        config.privacy_policy_page = page
+        config.imprint_page = page
+        config.save()
+        page.delete()
+        config = CookieConsentConfig.objects.get(pk=config.pk)
+        assert config.privacy_policy_page is None
+        assert config.imprint_page is None
+        assert config.get_privacy_policy_link() == "https://example.com/privacy"
+
+    def test_banner_links_to_internal_page(self, config, page):
+        config.privacy_policy_url = ""
+        config.privacy_policy_page = page
+        config.save()
+        html = render_to_string("djangocms_cookie_love/banner.html", {"cookie_config": config})
+        assert f'href="{page.get_absolute_url()}"' in html
+
     def test_plugin_renders_on_page(self, client, config, essential_group, page):
         from cms.api import add_plugin
 
@@ -75,7 +98,7 @@ class TestWithCMS:
         assert 'id="cookie-love-banner"' in response.content.decode()
 
     def test_cms_can_be_added_to_existing_plain_project(self, tmp_path):
-        """The documented route: go back to 0004, add CMS, migrate again – data survives."""
+        """The documented route: run the command, then migrate – data survives."""
 
         def manage(settings, *args):
             env = {
@@ -96,8 +119,10 @@ class TestWithCMS:
         query = "from djangocms_cookie_love.models import CookieConsentConfig as C; "
         manage("tests.settings_plain", "migrate", "-v0")
         manage("tests.settings_plain", "shell", "-c", query + "C.objects.create(title='Keep me')")
-        manage("tests.settings_plain", "migrate", "djangocms_cookie_love", "0004", "-v0")
+        assert "Added 2" in manage("tests.settings", "cookie_love_add_page_fields")
+        assert "Added 0" in manage("tests.settings", "cookie_love_add_page_fields")
         manage("tests.settings", "migrate", "-v0")
+        manage("tests.settings", "migrate", "--check")
         out = manage(
             "tests.settings", "shell", "-c", query + "print(C.objects.get().title, C.objects.get().imprint_page)"
         )
