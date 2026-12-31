@@ -62,8 +62,8 @@ class TestConsentVersionAdmin:
         admin = ConsentVersionAdmin(ConsentVersion, site)
         version = ConsentVersion(
             config=config,
-            version="1.0",
-            change_description="Initial",
+            version="1.1",
+            change_description="Update",
         )
         request = rf.post("/admin/")
         request.user = superuser

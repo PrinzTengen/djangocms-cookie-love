@@ -1,5 +1,8 @@
 # Idea: Support Plain Django (without Django CMS)
 
+> **Status: implemented** (except the package rename). Unlike described below, `models.py`
+> and migration `0005` also depended on CMS (`PageField`); see `compat.py`.
+
 ## Current State
 
 The package is named `djangocms-cookie-love` and lists `django-cms>=4.0` as a

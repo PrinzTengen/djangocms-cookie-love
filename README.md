@@ -1,13 +1,11 @@
 # djangocms-cookie-love
 
-A GDPR-compliant cookie consent management plugin for Django CMS with granular control, versioning, and a modern Bootstrap 5 design.
+A GDPR-compliant cookie consent banner for Django – with or without django CMS – with granular control, versioning, and a modern Bootstrap 5 design.
 
-![Version](https://img.shields.io/badge/version-0.1.0-blue)
+![Version](https://img.shields.io/badge/version-0.1.1-blue)
 ![Python](https://img.shields.io/badge/python-≥3.10-blue)
-![Django](https://img.shields.io/badge/django-≥4.2-green)
-![Django CMS](https://img.shields.io/badge/django--cms-≥4.0-green)
-![Tests](https://img.shields.io/badge/tests-116%20passing-brightgreen)
-![Coverage](https://img.shields.io/badge/coverage-93%25-brightgreen)
+![Django](https://img.shields.io/badge/django-4.2%20–%206.1-green)
+![Django CMS](https://img.shields.io/badge/django--cms-4.1%20–%205.1%20(optional)-green)
 ![License](https://img.shields.io/badge/license-MIT-lightgrey)
 
 ## Features
@@ -69,13 +67,24 @@ A GDPR-compliant cookie consent management plugin for Django CMS with granular c
 ## Requirements
 
 - Python ≥ 3.10
-- Django ≥ 4.2
-- django-cms ≥ 4.0
+- Django 4.2 – 6.1
+- Optional: django CMS 4.1 – 5.1
+
+| Django   | without CMS | CMS 4.1 | CMS 5.0 | CMS 5.1 |
+| -------- | :---------: | :-----: | :-----: | :-----: |
+| 4.2, 5.0 |      ✓      |    ✓    |    ✓    |    –    |
+| 5.1      |      ✓      |    –    |    ✓    |    –    |
+| 5.2      |      ✓      |    –    |    ✓    |    ✓    |
+| 6.0, 6.1 |      ✓      |    –    |    –    |    ✓    |
+
+✓ = tested in CI. django CMS 4.1.0 – 4.1.9 and 5.0.0 – 5.0.5 do not work with
+django-treebeard ≥ 5; use 4.1.10 / 5.0.6 or newer.
 
 ## Installation
 
 ```bash
-pip install djangocms-cookie-love
+pip install djangocms-cookie-love         # plain Django
+pip install "djangocms-cookie-love[cms]"  # with django CMS
 ```
 
 Add to your `INSTALLED_APPS`:
@@ -151,9 +160,24 @@ This creates default cookie groups (Essential, Analytics, Marketing, Preferences
 
 ### Option 2: Django CMS Plugin
 
+Only available when `cms` is in your `INSTALLED_APPS`.
+
 Add the **Cookie Consent Banner** plugin to any CMS placeholder. The banner renders automatically with all configuration from the admin.
 
 > **Note:** Use either the template tag _or_ the plugin, not both – otherwise the banner appears twice.
+
+### Adding django CMS to an existing project
+
+With django CMS, the configuration has two extra fields to select CMS pages for the
+privacy policy and imprint. Their database columns are created by migration `0005`,
+but only if `cms` is in `INSTALLED_APPS` when it runs. If you used this package without
+CMS before, re-run that migration (your data is kept):
+
+```bash
+python manage.py migrate djangocms_cookie_love 0004   # before adding "cms"
+# now add django CMS to INSTALLED_APPS
+python manage.py migrate
+```
 
 ## Configuration
 
@@ -358,7 +382,9 @@ source .venv/bin/activate          # Linux/macOS
 # .venv\Scripts\activate           # Windows
 pip install -e ".[dev]"
 pre-commit install
-pytest
+pytest                                              # with django CMS
+pytest --ds=tests.settings_plain                    # without django CMS
+tox -p                                              # all supported versions
 ```
 
 ### Example Project
@@ -419,9 +445,7 @@ python manage.py purge_old_consents --days=730
 
 ## Further Reading
 
-- [**TESTING.md**](TESTING.md) – Test coverage report (116 tests, 93% coverage)
-- [**idea/**](idea/) – Planned features and ideas
-  - [Plain Django support](idea/plain-django-support.md) – Making Django CMS optional
+- [**TESTING.md**](TESTING.md) – Test coverage report
 - [**CHANGELOG.md**](CHANGELOG.md) – Version history
 
 ## License

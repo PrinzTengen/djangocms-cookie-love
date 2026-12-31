@@ -114,14 +114,11 @@ def analytics_cookies(analytics_group):
 
 @pytest.fixture
 def version(config, essential_group, analytics_group):
-    """Published consent version with snapshot."""
-    return ConsentVersion.objects.create(
-        config=config,
-        version="1.0",
-        change_description="Initial version",
-        requires_reconsent=False,
-        snapshot=config.create_snapshot(),
-    )
+    """The auto-created version 1.0, with its snapshot refreshed to include the groups."""
+    version = ConsentVersion.objects.get(config=config, version="1.0")
+    version.snapshot = config.create_snapshot()
+    version.save()
+    return version
 
 
 @pytest.fixture

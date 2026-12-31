@@ -2,10 +2,14 @@
 
 import uuid
 
-from cms.models.fields import PageField
 from django.core.exceptions import ValidationError
 from django.db import models
 from django.utils.translation import gettext_lazy as _
+
+from .compat import cms_installed
+
+if cms_installed():
+    from cms.models.fields import PageField
 
 
 class CookieConsentConfig(models.Model):
@@ -29,28 +33,30 @@ class CookieConsentConfig(models.Model):
         ),
     )
 
-    privacy_policy_page = PageField(
-        blank=True,
-        null=True,
-        verbose_name=_("Privacy Policy Page"),
-        related_name="cookie_config_privacy_configs",
-        help_text=_("Select an internal CMS page for the privacy policy"),
-        on_delete=models.SET_NULL,
-    )
+    # The page fields only exist when django CMS is installed (see migration 0005).
+    if cms_installed():
+        privacy_policy_page = PageField(
+            blank=True,
+            null=True,
+            verbose_name=_("Privacy Policy Page"),
+            related_name="cookie_config_privacy_configs",
+            help_text=_("Select an internal CMS page for the privacy policy"),
+            on_delete=models.SET_NULL,
+        )
+
+        imprint_page = PageField(
+            blank=True,
+            null=True,
+            verbose_name=_("Imprint Page"),
+            related_name="cookie_config_imprint_configs",
+            help_text=_("Select an internal CMS page for the imprint"),
+            on_delete=models.SET_NULL,
+        )
 
     privacy_policy_url = models.URLField(
         blank=True,
         verbose_name=_("Privacy Policy URL (external)"),
         help_text=_("External URL – only used if no internal page is selected"),
-    )
-
-    imprint_page = PageField(
-        blank=True,
-        null=True,
-        verbose_name=_("Imprint Page"),
-        related_name="cookie_config_imprint_configs",
-        help_text=_("Select an internal CMS page for the imprint"),
-        on_delete=models.SET_NULL,
     )
 
     imprint_url = models.URLField(
@@ -129,14 +135,16 @@ class CookieConsentConfig(models.Model):
 
     def get_privacy_policy_link(self):
         """Return the URL for the privacy policy, preferring internal page if set."""
-        if self.privacy_policy_page:
-            return self.privacy_policy_page.get_absolute_url()
+        page = getattr(self, "privacy_policy_page", None)  # absent without django CMS
+        if page:
+            return page.get_absolute_url()
         return self.privacy_policy_url or ""
 
     def get_imprint_link(self):
         """Return the URL for the imprint, preferring internal page if set."""
-        if self.imprint_page:
-            return self.imprint_page.get_absolute_url()
+        page = getattr(self, "imprint_page", None)  # absent without django CMS
+        if page:
+            return page.get_absolute_url()
         return self.imprint_url or ""
 
     @classmethod

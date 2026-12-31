@@ -6,6 +6,7 @@ from django.contrib import admin
 from django.http import HttpResponse
 from django.utils.translation import gettext_lazy as _
 
+from .compat import cms_installed
 from .models import ConsentVersion, Cookie, CookieConsentConfig, CookieGroup, UserConsent
 
 # ---------------------------------------------------------------------------
@@ -71,9 +72,9 @@ class CookieConsentConfigAdmin(admin.ModelAdmin):
             _("Links"),
             {
                 "fields": [
-                    "privacy_policy_page",
+                    *(["privacy_policy_page"] if cms_installed() else []),
                     "privacy_policy_url",
-                    "imprint_page",
+                    *(["imprint_page"] if cms_installed() else []),
                     "imprint_url",
                 ],
             },

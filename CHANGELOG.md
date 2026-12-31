@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Works in plain Django projects: django CMS is now optional
+- Support for Django 5.1 – 6.1, django CMS 4.1 – 5.1 and Python 3.13 / 3.14, tested in CI via tox
+
+### Changed
+
+- django CMS is no longer installed automatically; use `pip install "djangocms-cookie-love[cms]"`
+- Removed the `django-treebeard<5.1` pin
+
+### Fixed
+
+- Migration `0005` could not be applied with django CMS 4.1
+- `setup_example` crashed because consent version `1.0` already existed
+- Test suite failed since versions are created automatically
+
 ## [0.1.1] - 2026-04-25
 
 ### Added
